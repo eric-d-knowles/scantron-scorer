@@ -20,7 +20,7 @@ for s in e.students:
     assert s.id == t["id"], (s.sheet.page, s.id, t["id"])
     assert s.score == sum(a == k for a, k in zip(t["answers"], T["key"]))
 print("all", len(e.active), "sheets read exactly")
-e.load_roster(tmp / "demo/class list.csv")
+e.add_lists([tmp / "demo/class list.csv"])
 why = collections.Counter(i.why for i in e.issues)
 print(dict(why))
 assert why["Same ID on more than one form"] == 2 and why["No student ID"] == 1 and why["ID is not on the class list"] == 1

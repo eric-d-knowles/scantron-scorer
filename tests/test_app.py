@@ -41,7 +41,6 @@ def load(*paths):
 (tmp / "broken.pdf").write_bytes(b"not a pdf")
 load(str(tmp / "broken.pdf"))
 assert "Could not open broken.pdf" in warnings.pop() and w.exam is None
-load(str(tmp / "demo/class list.csv")) if False else None
 
 # cancelled key dialog returns to the start screen
 nokey = subset("nokey.pdf", [0, 1, 2, 4, 6])
@@ -70,9 +69,9 @@ for i in range(4):
     app.processEvents()
 
 load(str(tmp / "demo"))
-w.add_roster(str(here / "test_app.py"))
+w.add_rosters([str(here / "test_app.py")])
 assert "doesn't look like" in warnings.pop()
-w.add_roster(str(tmp / "demo/class list.csv"))
+w.add_rosters([str(tmp / "demo/class list.csv")])
 w.questions.select(11)
 w.questions.any.setChecked(True)
 w.questions.accept()
@@ -98,5 +97,25 @@ w.students.set_answer(0, 1)
 assert w.students.st.letters[0] == "A"
 w.undo(), w.undo()
 assert len(w.exam.issues) == n
+
+# NetID gradebook plus Albert roster
+w.add_rosters([str(tmp / "demo/gradebook.csv")])
+assert w.exam.need_albert and not A.BrightspaceDialog(w).ok.isEnabled() and "Albert" in w.summary.roster.text()
+d = A.ListsDialog(w)
+A.QFileDialog.getOpenFileNames = lambda *a: ([str(tmp / "demo/albert.XLS")], "")
+d.pick()
+assert d.people.count() == 2 and "2 people are on only one" in d.result.text(), d.result.text()
+b = A.BrightspaceDialog(w)
+assert "aren't in your Brightspace gradebook" in b.info.text() and "Username,Midterm" not in b.info.text()
+assert b.preview.text().startswith("Username,") and b.ok.isEnabled()
+net = next(s.person["netid"] for s in w.exam.active if s.person)
+w.students.search.setText(net)
+assert sum(not w.students.t.isRowHidden(r) for r in range(w.students.t.rowCount())) == 1
+d.remove(A.GRADEBOOK)
+b = A.BrightspaceDialog(w)
+b.by.setCurrentIndex(1)
+assert b.preview.text().startswith("OrgDefinedId,") and ",N1" not in b.info.text()
+d.remove(A.ALBERT)
+assert not w.exam.roster
 assert not warnings, warnings
 print("OK")

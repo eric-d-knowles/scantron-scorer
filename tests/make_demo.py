@@ -88,3 +88,21 @@ with open(out / "class list.csv", "w", newline="") as fh:
     w.writerow(["OrgDefinedId", "Last Name", "First Name", "Midterm Points Grade <Numeric MaxPoints:30 Weight:20>", "End-of-Line Indicator"])
     for i, f, l in sorted(people, key=lambda p: p[2]):
         w.writerow([f"#N{i}", l, f, "", "#"])
+
+# The same class the way NYU supplies it: NetIDs only in Brightspace, both IDs on Albert (an .XLS that is really HTML).
+# One person on Albert is missing from the gradebook, and one person is only in the gradebook.
+net = {i: f"{f[0]}{l[0]}{n + 100}".lower() for n, (i, f, l) in enumerate(people)}
+gone = people[40][0]
+with open(out / "gradebook.csv", "w", newline="") as fh:
+    w = csv.writer(fh)
+    w.writerow(["Username", "Last Name", "First Name", "Email", "Midterm Points Grade <Numeric MaxPoints:30 Category:Exams>", "End-of-Line Indicator"])
+    for i, f, l in people:
+        if i != gone:
+            w.writerow([f"#{net[i]}", l, f, f"{net[i]}@example.edu", "", "#"])
+    w.writerow(["#zz999", "Only", "Brightspace", "zz999@example.edu", "", "#"])
+heads = ["Counter", "Campus ID", "Last Name", "First Name", "Pronoun", "Email Address", "Status"]
+rows = [[n, f"N{i}", l, f, "", f"{net[i].upper()}@example.edu", "Enrolled"] for n, (i, f, l) in enumerate(people, 1)]
+tr = lambda tag, r: "<tr>" + "".join(f"<{tag} class='x'>{c}</{tag}>" for c in r) + "</tr>\n"
+(out / "albert.XLS").write_text("""<!DOCTYPE html><html><meta http-equiv=""Content-Type" content="text/html; charset=utf-8" /><body>
+<Class_Detail><b>Class Detail:</b> DEMO-UA 1 (1)-001</Class_Detail><br/><table border='1'>""" + tr("th", heads) + "".join(tr("td", r) for r in rows) +
+                                "</table></body></html>", encoding="utf-8")

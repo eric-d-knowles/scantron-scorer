@@ -12,10 +12,11 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolTip, QVBoxLayout, QWidget)
 import reader as R
+from classlist import ALBERT, GRADEBOOK
 from exam import EVERYONE, Exam, ExamError, digits, page_image
 
 APP = "Scantron Scorer"
-VERSION = "1.0.0"                     # a release tag must match this
+VERSION = "1.1.0"                     # a release tag must match this
 HERE = Path(__file__).parent
 DRAW_MARKS = sys.platform == "win32"
 ENTER = "Return" if sys.platform == "darwin" else "Enter"
@@ -346,7 +347,10 @@ class SummaryTab(QScrollArea):
             self.roster.setText(f"Class list: {len(e.roster)} students, {len(absent)} with no form")
             self.roster.setToolTip("\n".join(p["name"] for p in absent[:40]))
         else:
-            self.roster.setText(e.roster_problem or "No class list. Add one to show names and catch ID mistakes.")
+            self.roster.setToolTip("")
+            self.roster.setText(e.roster_problem or (
+                "Your gradebook has no N-numbers. Add the Albert roster to match it to the forms." if e.need_albert else
+                "No class list. Add one to show names and catch ID mistakes."))
 
 
 class QuestionsTab(QSplitter):
@@ -445,11 +449,11 @@ class IdEdit(QLineEdit):
     """ID field that also finds class-list students by name."""
     def __init__(self):
         super().__init__()
-        self.setPlaceholderText("Type the ID, or a name from the class list")
+        self.setPlaceholderText("Type the ID, or a name or NetID from the class list")
         self.setMinimumWidth(300)
 
     def set_people(self, people):
-        self.map = {f"{p['name']}  ({p['id']})": p["id"] for p in people}
+        self.map = {f"{p['name']}  ({', '.join(x for x in (p['id'], p['netid']) if x)})": p["id"] for p in people}
         c = QCompleter(sorted(self.map), self)
         c.setCaseSensitivity(Qt.CaseInsensitive)
         c.setFilterMode(Qt.MatchContains)
@@ -467,7 +471,7 @@ class StudentsTab(QSplitter):
         v = QVBoxLayout(left)
         v.setContentsMargins(0, 10, 0, 0)
         self.search = QLineEdit()
-        self.search.setPlaceholderText("Find a name, ID or page")
+        self.search.setPlaceholderText("Find a name, ID, NetID or page")
         self.search.setClearButtonEnabled(True)
         self.search.textChanged.connect(self.filter)
         v.addWidget(self.search)
@@ -536,7 +540,7 @@ class StudentsTab(QSplitter):
         t.setRowCount(len(e.students))
         for r, s in enumerate(e.students):
             t.setItem(r, 0, cell(s.person["name"] if s.person else "", data=s.sheet.key))
-            t.setItem(r, 1, cell(s.id))
+            t.setItem(r, 1, cell(s.id, data=s.person["netid"] if s.person else ""))
             t.setItem(r, 2, cell("–" if s.excluded else s.score, Qt.AlignCenter))
             t.setItem(r, 3, cell("–" if s.excluded else 100.0 * s.score / e.nq, Qt.AlignCenter))
             t.setItem(r, 4, cell("Left out" if s.excluded else ", ".join(todo.get(s.sheet.key, []))))
@@ -564,7 +568,8 @@ class StudentsTab(QSplitter):
     def filter(self):
         s = self.search.text().lower()
         for r in range(self.t.rowCount()):
-            self.t.setRowHidden(r, s not in " ".join(self.t.item(r, c).text() for c in (0, 1, 6)).lower())
+            self.t.setRowHidden(r, s not in " ".join(
+                [self.t.item(r, c).text() for c in (0, 1, 6)] + [self.t.item(r, 1).data(Qt.UserRole) or ""]).lower())
 
     def detail(self):
         r, e = self.t.currentRow(), self.win.exam
@@ -878,6 +883,78 @@ class KeyDialog(QDialog):
         return self.sheets[self.list.currentRow()].key, self.n.value()
 
 
+class ListsDialog(QDialog):
+    """The two class list files, and how well they fit together."""
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Class lists")
+        self.setMinimumWidth(600)
+        v = QVBoxLayout(self)
+        v.setSpacing(12)
+        v.addWidget(text("Forms have N-numbers, but Brightspace may only have NetIDs. The Albert roster has both, "
+                         "so the app can match each form to the right person in your gradebook.", wrap=True))
+        self.slots = {}
+        for kind, title, how in (
+                (ALBERT, "Class roster from Albert", "Open the class roster in Albert and download it. Use the file as it is. "
+                 "If you teach several sections, choose all their rosters together."),
+                (GRADEBOOK, "Gradebook from Brightspace", "Go to Grades, then Enter Grades, then Export. Include the Username, Last Name and "
+                 "First Name, and the grade item for this exam. Export to CSV.")):
+            state, pick, drop = text("", wrap=True), QPushButton("Choose file…"), QPushButton("Remove")
+            pick.clicked.connect(self.pick)
+            drop.clicked.connect(lambda _=0, k=kind: self.remove(k))
+            h = QHBoxLayout()
+            h.addWidget(pick)
+            h.addWidget(drop)
+            h.addStretch()
+            c = card(text(how, 11, soft=True, wrap=True), state, title=title)
+            c.layout().addLayout(h)
+            v.addWidget(c)
+            self.slots[kind] = state, drop
+        self.result = text("", wrap=True)
+        v.addWidget(self.result)
+        self.people = QListWidget()
+        self.people.setMaximumHeight(150)
+        v.addWidget(self.people)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.update_()
+
+    def pick(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Choose a class list", self.win.folder(), "Class lists (*.xls *.xlsx *.csv *.XLS *.XLSX *.CSV)")
+        if files:
+            self.win.add_rosters(files)
+            self.update_()
+
+    def remove(self, kind):
+        self.win.change(lambda: self.win.exam.remove_lists(kind))
+        self.update_()
+
+    def update_(self):
+        e = self.win.exam
+        for kind, (state, drop) in self.slots.items():
+            mine = [l for l in e.lists if l.kind == kind]
+            state.setText("\n".join(f"✓ {Path(l.path).name} ({len(l.people)} students)" for l in mine) or "Not added")
+            drop.setVisible(bool(mine))
+        msg = []
+        if e.roster_problem:
+            msg.append(e.roster_problem)
+        if e.need_albert:
+            msg.append("This gradebook has NetIDs but no N-numbers. Add the Albert roster to match it to the forms.")
+        if e.roster:
+            msg.append(f"{sum(bool(s.person) for s in e.active)} of {len(e.active)} forms match someone on the class list.")
+        self.people.clear()
+        for people, where in ((e.not_in_book, "on Albert but not in Brightspace"), (e.not_on_roster, "in Brightspace but not on Albert")):
+            for p in sorted(people, key=lambda p: p["name"]):
+                self.people.addItem(f"{p['name']} ({p['netid'] or p['id']}): {where}")
+        if n := self.people.count():
+            msg.append(f"{n} {'person is' if n == 1 else 'people are'} on only one of the lists, often because they added or dropped late:")
+        self.people.setVisible(bool(n))
+        self.result.setText("\n".join(msg))
+        self.result.setVisible(bool(msg))
+
+
 class BrightspaceDialog(QDialog):
     def __init__(self, win):
         super().__init__(win)
@@ -911,8 +988,15 @@ class BrightspaceDialog(QDialog):
         self.prefix = QLineEdit(e.state["prefix"])
         self.prefix.setMaximumWidth(80)
         self.prefix.setToolTip("Added before each ID number, for example N12345678.")
-        if not e.roster:
+        if not e.lists:
             f.addRow("Letters before the ID:", self.prefix)
+        self.by = QComboBox()
+        self.by.addItem("NetID (Username)", "user")
+        self.by.addItem("N-number (Org Defined ID)", "org")
+        self.by.setCurrentIndex(self.by.findData(e.state["by"]))
+        self.by.setToolTip("Use the one your Brightspace gradebook shows.")
+        if e.has_albert and not e.book:
+            f.addRow("Identify students by:", self.by)
         v.addLayout(f)
         self.info = text("", wrap=True)
         v.addWidget(self.info)
@@ -920,8 +1004,9 @@ class BrightspaceDialog(QDialog):
         self.preview.setTextFormat(Qt.PlainText)
         self.preview.setStyleSheet("font-family: Menlo, Consolas, monospace; font-size: 12px")
         v.addWidget(card(self.preview))
-        tip = ("IDs are written exactly as they appear in your class list." if e.roster else
-               "Tip: with a class list (a gradebook exported from Brightspace), IDs are checked and written exactly as Brightspace expects.")
+        tip = (f"Students are identified by {'N-number' if e.brightspace_key() == 'org' else 'NetID'}, written exactly as in your Brightspace gradebook." if e.book else
+               "Tip: add your Brightspace gradebook under Class lists too, so students are identified exactly as Brightspace expects." if e.roster else
+               "Tip: add class lists to catch ID mistakes. If your gradebook shows NetIDs instead of N-numbers, you need the Albert roster.")
         v.addWidget(text(tip, 11, soft=True, wrap=True))
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         self.ok = bb.button(QDialogButtonBox.Save)
@@ -930,6 +1015,7 @@ class BrightspaceDialog(QDialog):
         v.addWidget(bb)
         self.item.currentTextChanged.connect(self.update_)
         self.prefix.textChanged.connect(self.update_)
+        self.by.currentIndexChanged.connect(self.update_)
         self.raw.toggled.connect(self.update_)
         self.out.valueChanged.connect(self.update_)
         self.update_()
@@ -938,6 +1024,7 @@ class BrightspaceDialog(QDialog):
         return self.item.currentText(), (self.out.value() if self.scale.isChecked() else None), self.prefix.text()
 
     def update_(self):
+        self.win.exam.state["by"] = self.by.currentData()
         self.out.setEnabled(self.scale.isChecked())
         try:
             rows, skipped = self.win.exam.brightspace_rows(*self.args())
@@ -947,8 +1034,12 @@ class BrightspaceDialog(QDialog):
             self.ok.setEnabled(False)
             return
         msg = f"{len(rows) - 1} grades will be exported."
-        if skipped:
-            msg += f" {len(skipped)} will be left out because the ID isn't settled; fix them in Review."
+        gone = [s for s, why in skipped if s.person and not s.person[self.win.exam.brightspace_key()]]
+        if n := len(skipped) - len(gone):
+            msg += f" {n} will be left out because the ID isn't settled; fix them in Review."
+        if gone:
+            why = "they aren't in your Brightspace gradebook" if self.win.exam.book else "the Albert roster has no NetID for them"
+            msg += f" {len(gone)} will be left out because {why}: {'; '.join(s.person['name'] for s in gone[:8])}{'; …' if len(gone) > 8 else ''}."
         answers = sum(isinstance(i.kind, int) for i in self.win.exam.issues)
         if answers:
             msg += f" {answers} answer{'s' * (answers != 1)} still need{'s' * (answers == 1)} review."
@@ -1047,7 +1138,7 @@ class Window(QMainWindow):
         self.name.editingFinished.connect(self.rename)
         row.addWidget(self.name)
         row.addStretch()
-        for label, f in (("Open other PDFs…", self.choose_pdfs), ("Add class list…", self.choose_roster)):
+        for label, f in (("Open other PDFs…", self.choose_pdfs), ("Class lists…", self.choose_roster)):
             b = QPushButton(label)
             b.clicked.connect(f)
             row.addWidget(b)
@@ -1079,7 +1170,7 @@ class Window(QMainWindow):
             return a
         m = self.menuBar().addMenu("File")
         add(m, "Open PDFs…", self.choose_pdfs, QKeySequence.Open)
-        self.only = [add(m, "Add Class List…", self.choose_roster), add(m, "Export for Brightspace…", self.export_brightspace, "Ctrl+E"),
+        self.only = [add(m, "Class Lists…", self.choose_roster), add(m, "Export for Brightspace…", self.export_brightspace, "Ctrl+E"),
                      add(m, "Export to Excel…", self.export_excel, "Ctrl+Shift+E")]
         m = self.menuBar().addMenu("Edit")
         self.only.append(add(m, "Undo Correction", self.undo, QKeySequence.Undo))
@@ -1140,11 +1231,11 @@ class Window(QMainWindow):
 
     def dropEvent(self, e):
         paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
-        csvs = [p for p in paths if p.lower().endswith(".csv")]
-        if csvs and self.exam and len(csvs) == len(paths):
-            self.add_roster(csvs[0])
+        lists = [p for p in paths if p.lower().endswith((".csv", ".xls", ".xlsx"))]
+        if lists and self.exam and len(lists) == len(paths):
+            self.add_rosters(lists)
         else:
-            self.load([p for p in paths if p not in csvs])
+            self.load([p for p in paths if p not in lists])
 
     def folder(self):
         return self.settings.value("folder", str(Path.home()))
@@ -1230,28 +1321,18 @@ class Window(QMainWindow):
             self.change(lambda: self.exam.set_key(*d.result_()))
 
     def choose_roster(self):
-        box = QMessageBox(self)
-        box.setWindowTitle(APP)
-        box.setText("Add a class list from Brightspace")
-        box.setInformativeText("In Brightspace, go to Grades, then Enter Grades, then Export. Choose Org Defined ID as the key field, "
-                               "include First Name and Last Name, and export to CSV. Then choose that file here.")
-        pick = box.addButton("Choose File…", QMessageBox.AcceptRole)
-        box.addButton(QMessageBox.Cancel)
-        box.exec()
-        if box.clickedButton() is pick:
-            f, _ = QFileDialog.getOpenFileName(self, "Choose the Brightspace export", self.folder(), "CSV files (*.csv)")
-            if f:
-                self.add_roster(f)
+        ListsDialog(self).exec()
 
-    def add_roster(self, f):
+    def add_rosters(self, files):
         try:
-            self.exam.load_roster(f)
+            self.exam.add_lists(files)
         except (ExamError, OSError) as x:
             QMessageBox.warning(self, APP, str(x))
             return
         self.refresh()
         hit = sum(bool(s.person) for s in self.exam.active)
-        self.statusBar().showMessage(f"{hit} of {len(self.exam.active)} forms matched the class list.", 12000)
+        self.statusBar().showMessage("Now add the Albert roster, which has the N-numbers." if self.exam.need_albert else
+                                     f"{hit} of {len(self.exam.active)} forms matched the class list.", 12000)
 
     def show_question(self, q):
         self.tabs.setCurrentWidget(self.questions)

@@ -1,25 +1,23 @@
 """Exam model: reading, corrections, scoring, statistics and exports (no GUI code)."""
-import collections, copy, csv, difflib, hashlib, io, json, os, re, sys
+import collections, copy, csv, difflib, hashlib, io, json, os, sys
 from functools import lru_cache
 from pathlib import Path
 import cv2
 import numpy as np
 import pypdfium2 as pdfium
 import reader as R
+from classlist import ALBERT, GRADEBOOK, ClassList, ListError, combine, digits
 
 if sys.platform == "win32":
     STATE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Scantron Scorer Data"
 else:
     STATE_DIR = Path.home() / "Library/Application Support/Scantron Scorer"
+NOT_IN_BOOK = "Not in the Brightspace gradebook"
 EVERYONE = "*"                      # key entry meaning "everyone gets credit"
 
 
 class ExamError(Exception):
     pass
-
-
-def digits(text):
-    return re.sub(r"\D", "", text or "")
 
 
 def find_pdfs(paths):
@@ -116,9 +114,8 @@ class Exam:
                     raise ExamError("Cancelled.")
         self.by_key = {s.key: s for s in self.sheets}
         self.state = {"fix": {}, "ok": [], "key": None, "nq": None, "accept": {},
-                      "name": "Exam", "prefix": "N", "roster": None}
-        self.undo_stack, self.roster, self.roster_items, self.roster_field = [], [], [], ""
-        self.roster_problem = ""
+                      "name": "Exam", "prefix": "N", "lists": [], "by": "user"}
+        self.undo_stack, self.roster_problem = [], ""
         if self.state_file and self.state_file.exists():
             try:
                 self.state.update(json.loads(self.state_file.read_text()))
@@ -129,11 +126,15 @@ class Exam:
             keys = [s for s in self.sheets if s.count]
             if len(keys) == 1:
                 self.state["key"], self.state["nq"] = keys[0].key, keys[0].count
-        if self.state["roster"]:
+        if old := self.state.pop("roster", None):       # saved by version 1.0
+            self.state["lists"] = [old]
+        self.lists = []
+        for p in self.state["lists"]:
             try:
-                self._read_roster(self.state["roster"])
-            except (ExamError, OSError) as e:
-                self.roster_problem = f"The saved class list could not be reopened ({e})."
+                self.lists.append(ClassList(p))
+            except (ListError, OSError) as e:
+                self.roster_problem = f"The saved class list {Path(p).name} could not be reopened. Please add it again."
+        self._link()
         self.refresh()
 
     # ---- state -------------------------------------------------------------
@@ -156,9 +157,9 @@ class Exam:
 
     def undo(self):
         if self.undo_stack:
-            roster = self.state["roster"]
+            lists = self.state["lists"]
             self.state = self.undo_stack.pop()
-            self.state["roster"] = roster
+            self.state["lists"] = lists
             self.refresh()
             self.save()
 
@@ -181,39 +182,36 @@ class Exam:
         self.edit(lambda s: s["ok"].append(issue.token))
 
     # ---- class list --------------------------------------------------------
-    def load_roster(self, path):
-        self._read_roster(path)
-        self.state["roster"], self.roster_problem = str(path), ""
+    def add_lists(self, paths):
+        """Add class list files. They replace any earlier files of the same kind."""
+        new = []
+        for p in paths:
+            try:
+                new.append(ClassList(p))
+            except (ListError, OSError) as e:
+                raise ExamError(f"{Path(p).name} could not be used.\n\n{e}")
+        if sum(l.kind == GRADEBOOK for l in new) > 1:
+            raise ExamError("Please choose one Brightspace gradebook at a time.")
+        kinds = {l.kind for l in new}
+        self._set_lists([l for l in self.lists if l.kind not in kinds] + new)
+
+    def remove_lists(self, kind):
+        self._set_lists([l for l in self.lists if l.kind != kind])
+
+    def _set_lists(self, lists):
+        self.lists, self.roster_problem = lists, ""
+        self.state["lists"] = [l.path for l in lists]
+        self._link()
         self.refresh()
         self.save()
 
-    def _read_roster(self, path):
-        raw = Path(path).read_bytes()
-        try:
-            text = raw.decode("utf-8-sig")
-        except UnicodeDecodeError:
-            text = raw.decode("cp1252", "replace")
-        rows = list(csv.reader(io.StringIO(text, newline="")))
-        if not rows:
-            raise ExamError("That file is empty.")
-        head = [h.strip() for h in rows[0]]
-        low = [h.lower() for h in head]
-        col = lambda n: low.index(n) if n in low else None
-        c_id, c_user = col("orgdefinedid"), col("username")
-        if c_id is None:
-            raise ExamError("This doesn't look like a Brightspace gradebook export: it has no OrgDefinedId column.")
-        c_last, c_first = col("last name"), col("first name")
-        get = lambda r, c: r[c].strip() if c is not None and c < len(r) else ""
-        people = []
-        for r in rows[1:]:
-            if digits(get(r, c_id)):
-                first, last = get(r, c_first), get(r, c_last)
-                name = ", ".join(x for x in (last, first) if x) or get(r, c_user).lstrip("#")
-                people.append(dict(raw=get(r, c_id), id=digits(get(r, c_id)), name=name, first=first, last=last))
-        if not people:
-            raise ExamError("No students with an OrgDefinedId number were found in that file.")
-        self.roster = people
-        self.roster_items = [m.group(1) for h in head if (m := re.match(r"(.+?) Points Grade\b", h))]
+    def _link(self):
+        self.roster, self.not_in_book, self.not_on_roster = combine(self.lists)
+        self.book = next((l for l in self.lists if l.kind == GRADEBOOK), None)
+        self.has_albert = any(l.kind == ALBERT for l in self.lists)
+        self.roster_items = self.book.items if self.book else []
+        # a gradebook with only NetIDs says nothing about the numbers on the forms
+        self.need_albert = bool(self.book) and not self.roster
 
     def suggestions(self, student, n=3):
         """Roster entries with similar numbers that no other sheet has claimed."""
@@ -324,19 +322,32 @@ class Exam:
         return ""
 
     # ---- exports -----------------------------------------------------------
+    def brightspace_key(self):
+        """Which ID the import file uses: "org" (OrgDefinedId) or "user" (Username, the NetID)."""
+        if self.book:
+            return self.book.key
+        return self.state["by"] if self.has_albert else "org"
+
     def brightspace_rows(self, item, out_of=None, prefix="N"):
         """(rows including header, [(student, reason left out)])."""
         item = item.strip()
         if not item:
             raise ExamError("Enter the name of the grade item.")
-        rows, skipped = [["OrgDefinedId", f"{item} Points Grade", "End-of-Line Indicator"]], []
+        if self.need_albert:
+            raise ExamError("This gradebook has NetIDs but no N-numbers, so it can't be matched to the forms. "
+                            "Add the class roster from Albert, which has both.")
+        key = self.brightspace_key()
+        rows = [["OrgDefinedId" if key == "org" else "Username", f"{item} Points Grade", "End-of-Line Indicator"]]
+        skipped = []
         for s in self.active:
             why = self.id_problem(s)
             if why and not (why == "ID is not 8 digits" and f"{s.sheet.key}|id|{s.id}|{why}" in self.state["ok"]):
                 skipped.append((s, why))
-                continue
-            value = s.score if out_of is None else s.score * out_of / self.nq
-            rows.append([s.person["raw"] if s.person else prefix.strip() + s.id, f"{round(value, 2):g}", "#"])
+            elif s.person and not s.person[key]:
+                skipped.append((s, NOT_IN_BOOK if self.book else "No NetID on the Albert roster"))
+            else:
+                value = s.score if out_of is None else s.score * out_of / self.nq
+                rows.append([s.person[key] if s.person else prefix.strip() + s.id, f"{round(value, 2):g}", "#"])
         return rows, skipped
 
     def write_brightspace(self, path, *a, **k):
@@ -377,8 +388,8 @@ class Exam:
         su = wb.active
         su.title = "Summary"
         sc, an, it = wb.create_sheet("Scores"), wb.create_sheet("Answers"), wb.create_sheet("Questions")
-        start(sc, ["Student ID", "Name (class list)", "Name (from form)", "Score", "Percent", "Still to review", "File", "Page"],
-              [13, 26, 44, 8, 9, 34, 26, 7])
+        start(sc, ["Student ID", "Name (class list)", "Name (from form)", "Score", "Percent", "Still to review", "File", "Page", "NetID"],
+              [13, 26, 44, 8, 9, 34, 26, 7, 12])
         start(an, ["File", "Page", "Student ID"] + list(range(1, nq + 1)), [26, 7, 13] + [5] * nq, "D3")
         an.append([self.key_sheet.file, self.key_sheet.page, "KEY"] + self.accept)
         for c in an[2]:
@@ -393,7 +404,8 @@ class Exam:
             row, key = f"Answers!D{a}:{last}{a}", f"Answers!$D$2:${last}$2"
             sc.append([s.id, safe(s.person["name"]) if s.person else None, None,
                        f'=SUMPRODUCT((LEN({row})>0)*ISNUMBER(SEARCH({row},{key})))+COUNTIF({key},"~*")',
-                       f"=D{r}/{nq}", ", ".join(i.label for i in mine), s.sheet.file, s.sheet.page])
+                       f"=D{r}/{nq}", ", ".join(i.label for i in mine), s.sheet.file, s.sheet.page,
+                       safe(s.person["netid"]) if s.person else None])
             sc.cell(r, 5).number_format = "0.0%"
             if s.sheet.name_img is not None:
                 sc.row_dimensions[r].height = 27
@@ -405,7 +417,7 @@ class Exam:
                     an.cell(a, 4 + i.kind).fill = yellow
             for c in sc[r]:
                 c.alignment = Alignment(vertical="center")
-        sc.auto_filter.ref = f"A1:H{n + 1}"
+        sc.auto_filter.ref = f"A1:I{n + 1}"
         an.conditional_formatting.add(f"D3:{last}{n + 2}", FormulaRule(
             formula=['AND(D$2<>"*",OR(D3="",ISERROR(SEARCH(D3,D$2))))'], font=Font(color="C00000", bold=True)))
         start(it, ["Question", "Key", "Correct", "% correct", "Discrimination (at export)", "A", "B", "C", "D", "E", "Blank", "Note (at export)"],

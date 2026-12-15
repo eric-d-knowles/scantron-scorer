@@ -77,18 +77,36 @@ score updates.
 
 ## Send grades to Brightspace
 
-1. In Brightspace, go to **Grades > Enter Grades > Export**. Choose **Org Defined ID**
-   as the key field, include first and last names, and export to CSV.
-2. In the app, click **Add class list** and choose that file. This adds names, catches
-   mistyped IDs, and makes sure IDs are written the way Brightspace expects.
-3. Choose **Export > Grades for Brightspace**. The grade item name must match the one
-   in Brightspace exactly.
-4. In Brightspace, go to **Grades > Enter Grades > Import**, choose the file, and check
+1. **Export your gradebook from Brightspace.** Go to **Grades > Enter Grades > Export**.
+   Include the username, first and last names, and the grade item for this exam, and
+   export to CSV.
+2. **Download the class roster from Albert** (NYU's student system). Use the `.XLS` file
+   just as it downloads. You need this if your gradebook shows NetIDs but not N-numbers,
+   because the roster has both.
+3. **In the app, click Class lists and add both files**, in either order. You can also
+   drag them onto the window.
+4. **Choose Export > Grades for Brightspace.** Pick the grade item from the list, or type
+   its name exactly as it appears in Brightspace.
+5. In Brightspace, go to **Grades > Enter Grades > Import**, choose the file, and check
    the preview before you finish.
 
-Students whose ID isn't settled are left out of the file, and the export window tells
-you how many. The class list is optional. Without it, the app puts `N` in front of
-each ID number, which you can change when exporting.
+<img src="docs/lists.png" width="560" alt="The Class lists window with an Albert roster and a Brightspace gradebook">
+
+The app finds each form's N-number on the Albert roster, then uses that person's NetID to
+find them in your gradebook. It never matches by name alone. The Class lists window names
+anyone who is on only one of the lists, such as a student who added or dropped late.
+
+Students are left out of the file if their ID isn't settled or they aren't in the
+gradebook. The export window tells you how many, and why.
+
+**Other combinations**
+
+| You have | What happens |
+|---|---|
+| Several sections | Choose all their Albert rosters at once. |
+| Only the Albert roster | You choose whether to identify students by NetID or N-number. |
+| Only a gradebook with Org Defined IDs | Works if those are the N-numbers. You don't need Albert. |
+| No class list | The app puts `N` in front of each ID number, which you can change when exporting. |
 
 ## What the statistics mean
 
@@ -102,7 +120,7 @@ each ID number, which you can change when exporting.
 
 - Nothing is sent over the internet. Your scans are never changed.
 - Corrections are saved automatically and come back when you open the same PDFs. They
-  include student IDs. To erase them, delete this folder:
+  include student IDs. Class lists are read from where you saved them, not copied. To erase them, delete this folder:
   - Mac: `~/Library/Application Support/Scantron Scorer`
   - Windows: `%LOCALAPPDATA%\Scantron Scorer Data` (uninstalling the app leaves it in place)
 - Exported files contain student records, so store them accordingly.
@@ -113,7 +131,7 @@ each ID number, which you can change when exporting.
 |---|---|
 | A page is listed as unreadable | Make sure it's form 95946 and that the black marks along the edge aren't cut off. Rescan it, or enter the answers by hand. |
 | The app asks for the key | The key's Item Count isn't filled in, or more than one form has it filled in. Choose the right page. |
-| Many students aren't on the class list | Check that the export came from the right course and section. |
+| Many students aren't on the class list | Check that the Albert roster is for the right course, and that you added every section. |
 | Brightspace doesn't recognize the grades | Compare the grade item name with the one in Brightspace, including spaces. |
 
 ## For developers
@@ -122,6 +140,7 @@ each ID number, which you can change when exporting.
 |---|---|
 | `reader.py` | Aligns each page and reads the bubbles |
 | `exam.py` | Corrections, scoring, statistics and exports |
+| `classlist.py` | Reads Albert rosters and Brightspace gradebooks and links them |
 | `app.py` | The interface (PySide6) |
 | `score.py` | Command-line version: `.venv/bin/python score.py FOLDER -o results.xlsx` |
 | `install.sh` | Builds the Mac app from source and installs it in `~/Applications` (needs [Python 3.12+](https://www.python.org/downloads/)) |
@@ -132,6 +151,7 @@ The tests make their own fake exam, so no student data is needed:
 
 ```
 .venv/bin/python tests/test_demo.py
+.venv/bin/python tests/test_lists.py
 .venv/bin/python tests/test_app.py
 ```
 
@@ -139,7 +159,7 @@ On Windows, use `.venv\Scripts\python` instead.
 
 **Releases:** every push to `main` builds, installs and tests the app on Windows, Apple
 silicon and Intel. To publish a release, change `VERSION` in `app.py`, commit, then push
-a matching tag such as `v1.0.1`. It is published only if every test passes.
+a matching tag such as `v1.1.1`. It is published only if every test passes.
 
 `.gitignore` blocks PDFs, CSVs and spreadsheets so that student records aren't
 committed by accident. Please keep it that way.
