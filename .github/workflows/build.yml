@@ -1,0 +1,131 @@
+name: Build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build app and installer
+        run: ./windows/build.ps1
+      - name: Test the code
+        run: |
+          $py = ".venv\Scripts\python.exe"
+          & $py tests\test_demo.py; if ($LASTEXITCODE) { exit 1 }
+          & $py tests\test_app.py; if ($LASTEXITCODE) { exit 1 }
+          & $py tests\screenshots.py screenshots; if ($LASTEXITCODE) { exit 1 }
+          & $py tests\screenshots.py screenshots\dark dark; if ($LASTEXITCODE) { exit 1 }
+      - name: Install with the real installer and test the installed app
+        run: |
+          .venv\Scripts\python tests\make_demo.py demo
+          $p = Start-Process dist\ScantronScorer-Windows-Setup.exe "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER" -PassThru -Wait
+          if ($p.ExitCode) { throw "Installer failed: $($p.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\Scantron Scorer\Scantron Scorer.exe"
+          $env:CHECK_OUT = "$PWD\check.txt"
+          $p = Start-Process $exe "--check demo" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "The installed app did not finish" }
+          $line = Get-Content check.txt
+          Write-Host $line
+          if ($line -notlike "*60 students, 30 questions, mean 20.5167*") { throw "Unexpected result" }
+          $p = Start-Process $exe -PassThru
+          Start-Sleep 10
+          $p.Refresh()
+          if ($p.HasExited) { throw "The window closed by itself" }
+          if ($p.MainWindowTitle -ne "Scantron Scorer") { throw "The main window did not open" }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-Windows
+          path: dist/ScantronScorer-Windows-Setup.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-Windows
+          path: screenshots
+
+  mac:
+    name: Mac (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: AppleSilicon, runner: macos-15, arch: arm64 }
+          - { name: Intel, runner: macos-15-intel, arch: x86_64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build app and disk image
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --quiet --disable-pip-version-check -r requirements.txt
+          ./build.sh ScantronScorer-Mac-${{ matrix.name }}.dmg
+      - name: Test the code
+        run: |
+          .venv/bin/python tests/test_demo.py
+          .venv/bin/python tests/test_app.py
+          .venv/bin/python tests/screenshots.py screenshots
+          .venv/bin/python tests/screenshots.py screenshots/dark dark
+      - name: Install from the disk image and test the installed app
+        run: |
+          .venv/bin/python tests/make_demo.py demo
+          hdiutil attach -quiet -nobrowse -mountpoint disk dist/ScantronScorer-Mac-${{ matrix.name }}.dmg
+          ditto "disk/Scantron Scorer.app" "/Applications/Scantron Scorer.app"
+          hdiutil detach -quiet disk
+          exe="/Applications/Scantron Scorer.app/Contents/MacOS/Scantron Scorer"
+          file "$exe" | grep ${{ matrix.arch }}
+          codesign --verify --deep --strict "/Applications/Scantron Scorer.app"
+          "$exe" --check demo | tee check.txt
+          grep "60 students, 30 questions, mean 20.5167" check.txt
+          open "/Applications/Scantron Scorer.app"
+          sleep 12
+          pgrep -f "$exe"
+          pkill -f "$exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app-Mac-${{ matrix.name }}
+          path: dist/*.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots-Mac-${{ matrix.name }}
+          path: screenshots
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the app's version
+        run: grep -q "^VERSION = \"${TAG#v}\"" app.py
+      - name: Publish
+        run: |
+          gh run download "$GITHUB_RUN_ID" --pattern "app-*" --dir files
+          ls -l files/*/*
+          gh release create "$TAG" files/*/* --verify-tag --title "Scantron Scorer ${TAG#v}" --generate-notes \
+            --notes "Download the file for your computer below, then follow the [installation steps](https://github.com/$GITHUB_REPOSITORY#install). Your computer will show a security warning the first time, because the app isn't registered with Apple or Microsoft."

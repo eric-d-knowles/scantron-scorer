@@ -15,6 +15,7 @@ import reader as R
 from exam import EVERYONE, Exam, ExamError, digits, page_image
 
 APP = "Scantron Scorer"
+VERSION = "1.0.0"                     # a release tag must match this
 HERE = Path(__file__).parent
 DRAW_MARKS = sys.platform == "win32"
 ENTER = "Return" if sys.platform == "darwin" else "Enter"
@@ -1006,7 +1007,7 @@ class DropZone(QFrame):
         b.clicked.connect(win.choose_pdfs)
         v.addWidget(b, 0, Qt.AlignCenter)
         v.addSpacing(14)
-        v.addWidget(text("Works with Scantron form 95946. Everything stays on this computer.", 11, soft=True), 0, Qt.AlignCenter)
+        v.addWidget(text(f"Works with Scantron form 95946. Everything stays on this computer. Version {VERSION}", 11, soft=True), 0, Qt.AlignCenter)
 
 
 class Window(QMainWindow):
@@ -1295,6 +1296,7 @@ def main():
         return
     app = QApplication(sys.argv)
     app.setApplicationName(APP)
+    app.setApplicationVersion(VERSION)
     if sys.platform == "win32":         # macOS takes the icon from the app bundle
         app.setWindowIcon(QIcon(str(HERE / "icon.png")))
     w = Window()

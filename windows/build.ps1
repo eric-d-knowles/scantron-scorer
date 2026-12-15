@@ -1,7 +1,7 @@
 # Build the Windows app and installer. Needs Python 3.12+ and Inno Setup 6.
-param([string]$Version = "1.0.0")
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot)
+$Version = [regex]::Match((Get-Content app.py -Raw), 'VERSION = "([\d.]+)"').Groups[1].Value
 if (-not (Test-Path .venv)) { python -m venv .venv }
 $py = ".venv\Scripts\python.exe"
 & $py -m pip install --quiet --disable-pip-version-check -r requirements.txt
@@ -14,4 +14,4 @@ $iscc = @("${env:ProgramFiles(x86)}", $env:ProgramFiles, "$env:LOCALAPPDATA\Prog
 if (-not $iscc) { throw "Inno Setup 6 was not found. Get it from https://jrsoftware.org/isdl.php" }
 & $iscc /Q "/DVersion=$Version" windows\installer.iss
 if ($LASTEXITCODE) { throw "Building the installer failed" }
-Write-Host "Done: dist\ScantronScorer-Setup.exe"
+Write-Host "Done (version $Version): dist\ScantronScorer-Windows-Setup.exe"

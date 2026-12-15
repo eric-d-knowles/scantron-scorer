@@ -1,4 +1,4 @@
-; Inno Setup script: makes ScantronScorer-Setup.exe (installs for the current user, no admin needed)
+; Inno Setup script: makes ScantronScorer-Windows-Setup.exe (installs for the current user, no admin needed)
 [Setup]
 AppId={{6B0E3C52-6B0B-4B57-9C39-0B6B6F0F95A4}
 AppName=Scantron Scorer
@@ -16,7 +16,7 @@ LicenseFile=..\LICENSE
 SetupIconFile=..\icon.ico
 UninstallDisplayIcon={app}\Scantron Scorer.exe
 OutputDir=..\dist
-OutputBaseFilename=ScantronScorer-Setup
+OutputBaseFilename=ScantronScorer-Windows-Setup
 WizardStyle=modern
 
 [Tasks]

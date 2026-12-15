@@ -9,31 +9,36 @@ anything the app wasn't sure about, and export the grades to Brightspace or Exce
 
 ## What you need
 
-- A Mac, or a PC with 64-bit Windows 10 or 11
+- A Mac with macOS 14 or later, or a PC with 64-bit Windows 10 or 11
 - Exams taken on **Scantron form 95946** (50 questions, A–E). Other forms won't work.
 - The forms scanned to **PDF**, one form per page. The app was developed with black-and-white scans at 200 dpi.
 
-## Install on Windows
+## Install
 
-1. Sign in to GitHub and open the [Windows builds](https://github.com/eric-d-knowles/scantron-scorer/actions/workflows/windows.yml?query=is%3Asuccess).
-2. Open the newest one, and under **Artifacts** download **ScantronScorer-Windows**.
-3. Unzip it and run **ScantronScorer-Setup**. You don't need to be an administrator.
+Download the file for your computer from the
+[latest release](https://github.com/eric-d-knowles/scantron-scorer/releases/latest):
 
-Windows may say it "protected your PC", because the installer isn't digitally signed.
-Choose **More info**, then **Run anyway**. Some managed PCs don't allow this; ask your
-IT department. To update, install the newer version over the old one.
+| Computer | File |
+|---|---|
+| Mac with Apple silicon (M1 or later) | [ScantronScorer-Mac-AppleSilicon.dmg](https://github.com/eric-d-knowles/scantron-scorer/releases/latest/download/ScantronScorer-Mac-AppleSilicon.dmg) |
+| Mac with an Intel processor | [ScantronScorer-Mac-Intel.dmg](https://github.com/eric-d-knowles/scantron-scorer/releases/latest/download/ScantronScorer-Mac-Intel.dmg) |
+| Windows PC | [ScantronScorer-Windows-Setup.exe](https://github.com/eric-d-knowles/scantron-scorer/releases/latest/download/ScantronScorer-Windows-Setup.exe) |
 
-## Install on a Mac
+Not sure which Mac you have? Choose **Apple menu > About This Mac** and look for
+"Chip" (Apple silicon) or "Processor" (Intel).
 
-You need [Python 3.12 or newer](https://www.python.org/downloads/). Download this
-project, open Terminal in its folder, and run:
+The app isn't registered with Apple or Microsoft, which costs money, so your
+computer will warn you the first time.
 
-```
-./install.sh
-```
+**Mac:** open the downloaded file and drag Scantron Scorer into Applications. Open it
+once and dismiss the warning. Then go to **System Settings > Privacy & Security**,
+scroll down, and click **Open Anyway**.
 
-This puts **Scantron Scorer** in the Applications folder inside your home folder.
-Run it again whenever you want to update the app.
+**Windows:** run the downloaded file. If Windows says it "protected your PC", choose
+**More info**, then **Run anyway**. You don't need to be an administrator.
+
+Some managed computers block apps like this; ask your IT department. To update,
+install the newer version over the old one. Your corrections are kept.
 
 ## Score an exam
 
@@ -119,7 +124,8 @@ each ID number, which you can change when exporting.
 | `exam.py` | Corrections, scoring, statistics and exports |
 | `app.py` | The interface (PySide6) |
 | `score.py` | Command-line version: `.venv/bin/python score.py FOLDER -o results.xlsx` |
-| `build.sh` | Builds the Mac app into `dist/` |
+| `install.sh` | Builds the Mac app from source and installs it in `~/Applications` (needs [Python 3.12+](https://www.python.org/downloads/)) |
+| `build.sh` | Builds the Mac app into `dist/`; add a file name ending in `.dmg` to make a disk image too |
 | `windows/build.ps1` | Builds the Windows app and installer (needs [Inno Setup 6](https://jrsoftware.org/isdl.php)) |
 
 The tests make their own fake exam, so no student data is needed:
@@ -129,8 +135,11 @@ The tests make their own fake exam, so no student data is needed:
 .venv/bin/python tests/test_app.py
 ```
 
-On Windows, use `.venv\Scripts\python` instead. Every push to `main` builds, installs
-and tests the Windows version on GitHub.
+On Windows, use `.venv\Scripts\python` instead. 
+
+**Releases:** every push to `main` builds, installs and tests the app on Windows, Apple
+silicon and Intel. To publish a release, change `VERSION` in `app.py`, commit, then push
+a matching tag such as `v1.0.1`. It is published only if every test passes.
 
 `.gitignore` blocks PDFs, CSVs and spreadsheets so that student records aren't
 committed by accident. Please keep it that way.
