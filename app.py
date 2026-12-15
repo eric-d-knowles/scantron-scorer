@@ -1091,6 +1091,7 @@ class Window(QMainWindow):
         # the Windows 11 style loses the dot and box of selected options under a style sheet
         marks = f"""
             QCheckBox::indicator, QRadioButton::indicator {{ width: 15px; height: 15px; border: 1px solid {t['soft']}; background: {t['card']}; }}
+            QCheckBox, QRadioButton {{ spacing: 6px; margin-right: 18px; }}
             QCheckBox::indicator {{ border-radius: 4px; }}
             QRadioButton::indicator {{ border-radius: 8px; }}
             QCheckBox::indicator:checked {{ background: #2370cd; border-color: #2370cd; image: url("{(HERE / 'check.png').as_posix()}"); }}
