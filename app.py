@@ -1,0 +1,1289 @@
+#!/usr/bin/env python3
+"""Scantron Scorer: desktop interface."""
+import sys
+from pathlib import Path
+import cv2
+from PySide6.QtCore import QEvent, QRectF, QSettings, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (QAction, QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap)
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QDoubleSpinBox,
+    QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+    QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea,
+    QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
+    QTabWidget, QToolTip, QVBoxLayout, QWidget)
+import reader as R
+from exam import EVERYONE, Exam, ExamError, digits, page_image
+
+APP = "Scantron Scorer"
+LIGHT = dict(card="#ffffff", page="#f9f9f9", ink="#191919", soft="#666666", grid="#e7e7e7", axis="#c2c2c2",
+             blue="#257de0", muted="#c2c2c2", good="#006c10", bad="#b3261e", border="#e0e0e0")
+DARK = dict(card="#191919", page="#0b0b0b", ink="#efefef", soft="#9c9c9c", grid="#303030", axis="#474747",
+            blue="#338ced", muted="#5a5a5a", good="#53c556", bad="#ff8a80", border="#383838")
+
+
+def theme():
+    return DARK if QApplication.palette().color(QPalette.Window).lightness() < 128 else LIGHT
+
+
+def pixmap(a):
+    if a.ndim == 2:
+        return QPixmap.fromImage(QImage(a.copy().data, a.shape[1], a.shape[0], a.shape[1], QImage.Format_Grayscale8).copy())
+    a = cv2.cvtColor(a, cv2.COLOR_BGR2RGB)
+    return QPixmap.fromImage(QImage(a.data, a.shape[1], a.shape[0], a.shape[1] * 3, QImage.Format_RGB888).copy())
+
+
+def scaled(pm, width):
+    ratio = QApplication.primaryScreen().devicePixelRatio()
+    out = pm.scaledToWidth(int(width * ratio), Qt.SmoothTransformation)
+    out.setDevicePixelRatio(ratio)
+    return out
+
+
+def text(s="", size=None, bold=False, soft=False, wrap=False):
+    w = QLabel(s)
+    w.setTextFormat(Qt.PlainText)
+    f = w.font()
+    if size:
+        f.setPointSize(size)
+    f.setBold(bold)
+    w.setFont(f)
+    w.setWordWrap(wrap)
+    if soft:
+        w.setProperty("soft", True)
+    return w
+
+
+def card(*widgets, title=None):
+    f = QFrame()
+    f.setProperty("card", True)
+    v = QVBoxLayout(f)
+    v.setContentsMargins(18, 14, 18, 16)
+    if title:
+        h = text(title, 14, True)
+        h.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        v.addWidget(h)
+    for w in widgets:
+        v.addWidget(w)
+    return f
+
+
+def pct(x):
+    return f"{100 * x:.0f}%" if abs(100 * x - round(100 * x)) < 0.05 else f"{100 * x:.1f}%"
+
+
+def answer_text(l):
+    return l or "blank"
+
+
+def key_text(k):
+    return "Any" if k == EVERYONE else " or ".join(k)
+
+
+# ---------------------------------------------------------------- charts
+class ScoreChart(QWidget):
+    """Number of students at each score."""
+    def __init__(self):
+        super().__init__()
+        self.setMouseTracking(True)
+        self.setMinimumHeight(250)
+        self.data, self.hover = None, None
+
+    def set(self, summary):
+        self.data = summary
+        if summary:
+            c = summary["counts"]
+            self.setAccessibleName("Scores: " + ", ".join(f"{v} points {c[v]} students" for v in sorted(c)))
+        self.update()
+
+    def geometry_(self):
+        s = self.data
+        lo = max(0, s["low"] - 1)
+        box = QRectF(44, 30, self.width() - 60, self.height() - 80)
+        return lo, box, box.width() / (s["k"] - lo + 1)
+
+    def paintEvent(self, _):
+        if not self.data:
+            return
+        t, s, p = theme(), self.data, QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        lo, box, step = self.geometry_()
+        top = max(s["counts"].values())
+        tick = next(x * 10 ** e for e in range(6) for x in (1, 2, 5) if top / (x * 10 ** e) <= 5)
+        ymax = tick * -(-top // tick)
+        y = lambda v: box.bottom() - box.height() * v / ymax
+        small = QFont(self.font())
+        small.setPointSize(11)
+        p.setFont(small)
+        for v in range(0, ymax + 1, tick):
+            p.setPen(QPen(QColor(t["axis"] if v == 0 else t["grid"]), 1))
+            p.drawLine(int(box.left()), int(y(v)), int(box.right()), int(y(v)))
+            p.setPen(QColor(t["soft"]))
+            p.drawText(QRectF(0, y(v) - 9, 36, 18), Qt.AlignRight | Qt.AlignVCenter, str(v))
+        w = min(24, step - 2)
+        every = 1 if step >= 24 else 5
+        for v in range(lo, s["k"] + 1):
+            cx, n = box.left() + step * (v - lo + 0.5), s["counts"].get(v, 0)
+            if n:
+                r = QRectF(cx - w / 2, y(n), w, box.bottom() - y(n))
+                path = QPainterPath()
+                path.setFillRule(Qt.WindingFill)
+                rad = min(4, r.height() / 2, w / 2)
+                path.addRoundedRect(r, rad, rad)
+                path.addRect(QRectF(r.left(), r.center().y(), w, r.height() / 2))
+                c = QColor(t["blue"])
+                p.fillPath(path.simplified(), c.lighter(118) if v == self.hover else c)
+            if v % every == 0 or v == s["k"]:
+                p.setPen(QColor(t["soft"]))
+                p.drawText(QRectF(cx - 20, box.bottom() + 5, 40, 18), Qt.AlignCenter, str(v))
+        p.setPen(QColor(t["soft"]))
+        p.drawText(QRectF(box.left(), box.bottom() + 25, box.width(), 20), Qt.AlignCenter, "Score (points)")
+        mx = box.left() + step * (s["mean"] - lo + 0.5)
+        pen = QPen(QColor(t["soft"]), 1.5)
+        pen.setDashPattern([4, 3])
+        p.setPen(pen)
+        p.drawLine(int(mx), int(box.top()) - 6, int(mx), int(box.bottom()))
+        p.drawText(QRectF(mx - 128, 2, 120, 20) if mx > 180 else QRectF(mx + 8, 2, 120, 20),
+                   (Qt.AlignRight if mx > 180 else Qt.AlignLeft) | Qt.AlignVCenter, f"Mean {s['mean']:.1f}")
+
+    def mouseMoveEvent(self, e):
+        if not self.data:
+            return
+        lo, box, step = self.geometry_()
+        v = int((e.position().x() - box.left()) // step) + lo
+        self.hover = v if lo <= v <= self.data["k"] and box.left() <= e.position().x() else None
+        if self.hover is not None:
+            n = self.data["counts"].get(v, 0)
+            QToolTip.showText(e.globalPosition().toPoint(),
+                              f"{v} of {self.data['k']}: {n} student{'s' * (n != 1)} ({pct(n / self.data['n'])})", self)
+        self.update()
+
+    def leaveEvent(self, _):
+        self.hover = None
+        self.update()
+
+
+class ChoiceChart(QWidget):
+    """Answers chosen on one question; the keyed answer is blue."""
+    def __init__(self):
+        super().__init__()
+        self.setMinimumHeight(190)
+        self.d = None
+
+    def set(self, d):
+        self.d = d
+        self.update()
+
+    def paintEvent(self, _):
+        if not self.d:
+            return
+        t, d, p = theme(), self.d, QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        total = sum(d["counts"].values()) or 1
+        row, x0 = (self.height() - 24) / 6, 120
+        x1 = max(120, self.width() - x0 - 240)
+        p.setPen(QColor(t["soft"]))
+        p.drawText(QRectF(self.width() - 130, 0, 125, 20), Qt.AlignRight | Qt.AlignVCenter, "Their mean score")
+        for i, l in enumerate([*R.LETTERS, ""]):
+            n, y = d["counts"][l], 24 + row * i
+            keyed = l != "" and l in d["key"]
+            p.setPen(QColor(t["ink"]))
+            f = QFont(self.font())
+            f.setBold(keyed)
+            p.setFont(f)
+            p.drawText(QRectF(0, y, x0 - 12, row), Qt.AlignRight | Qt.AlignVCenter, (l or "Blank") + ("  (key)" if keyed else ""))
+            h, w = min(18, row - 6), x1 * n / total
+            if n:
+                path = QPainterPath()
+                path.setFillRule(Qt.WindingFill)
+                r = QRectF(x0, y + (row - h) / 2, max(w, 2), h)
+                path.addRoundedRect(r, min(4, r.width() / 2), min(4, r.width() / 2))
+                path.addRect(QRectF(r.left(), r.top(), r.width() / 2, h))
+                p.fillPath(path.simplified(), QColor(t["blue"] if keyed else t["muted"]))
+            p.drawText(QRectF(x0 + w + 8, y, 130, row), Qt.AlignLeft | Qt.AlignVCenter, f"{n} ({pct(n / total)})")
+            m = d["means"][l]
+            p.drawText(QRectF(self.width() - 130, y, 125, row), Qt.AlignRight | Qt.AlignVCenter, "–" if m is None else f"{m:.1f}")
+
+
+class BarDelegate(QStyledItemDelegate):
+    """Percent cell with a small bar behind the number."""
+    def paint(self, p, opt, idx):
+        self.initStyleOption(opt, idx)
+        v = idx.data(Qt.EditRole) or 0
+        opt.text = ""
+        QApplication.style().drawControl(QStyle.CE_ItemViewItem, opt, p)
+        t, r = theme(), QRectF(opt.rect).adjusted(8, 0, -8, 0)
+        on = bool(opt.state & QStyle.State_Selected)
+        p.save()
+        if on:
+            p.fillRect(opt.rect, QColor("#2370cd"))
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(QColor("#ffffff") if on else QColor(t["ink"]))
+        p.drawText(QRectF(r.left(), r.top(), 46, r.height()), Qt.AlignRight | Qt.AlignVCenter, f"{v:.0f}%")
+        track = QRectF(r.left() + 54, r.center().y() - 4, max(10, r.width() - 54), 8)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 70) if on else QColor(t["grid"]))
+        p.drawRoundedRect(track, 4, 4)
+        track.setWidth(track.width() * v / 100)
+        p.setBrush(QColor("#ffffff") if on else QColor(t["blue"]))
+        p.drawRoundedRect(track, 4, 4)
+        p.restore()
+
+
+class NumberDelegate(QStyledItemDelegate):
+    def __init__(self, parent, places):
+        super().__init__(parent)
+        self.places = places
+
+    def displayText(self, v, locale):
+        return f"{v:.{self.places}f}" if isinstance(v, float) else str(v)
+
+
+def cell(value, align=Qt.AlignLeft, data=None):
+    it = QTableWidgetItem()
+    it.setData(Qt.EditRole, value)
+    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+    it.setTextAlignment(align | Qt.AlignVCenter)
+    if data is not None:
+        it.setData(Qt.UserRole, data)
+    return it
+
+
+def table(headers):
+    t = QTableWidget(0, len(headers))
+    t.setHorizontalHeaderLabels(headers)
+    t.verticalHeader().hide()
+    t.verticalHeader().setDefaultSectionSize(30)
+    t.setSelectionBehavior(QAbstractItemView.SelectRows)
+    t.setSelectionMode(QAbstractItemView.SingleSelection)
+    t.setShowGrid(False)
+    t.setAlternatingRowColors(True)
+    t.setSortingEnabled(True)
+    t.horizontalHeader().setHighlightSections(False)
+    return t
+
+
+# ---------------------------------------------------------------- tabs
+class SummaryTab(QScrollArea):
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        body = QWidget()
+        self.setWidget(body)
+        v = QVBoxLayout(body)
+        v.setContentsMargins(20, 18, 20, 20)
+        v.setSpacing(14)
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        self.tiles = {}
+        tips = {"Standard deviation": "How spread out the scores are, in points.",
+                "Reliability (KR-20)": "How consistently the questions measure the same thing, up to 1.\n"
+                                       "Short or very easy exams are usually lower. 0.7 or more is a common target."}
+        for name in ("Students", "Mean", "Median", "Range", "Standard deviation", "Reliability (KR-20)"):
+            big, sub = text("–", 24, True), text("", 11, soft=True)
+            c = card(text(name, 12, soft=True), big, sub)
+            c.layout().setSpacing(2)
+            c.setToolTip(tips.get(name, ""))
+            self.tiles[name] = (big, sub)
+            row.addWidget(c, 1)
+        v.addLayout(row)
+        self.chart = ScoreChart()
+        v.addWidget(card(self.chart, title="Students at each score"), 1)
+        bottom = QHBoxLayout()
+        bottom.setSpacing(14)
+        self.look = QVBoxLayout()
+        holder = QWidget()
+        holder.setLayout(self.look)
+        self.look.setContentsMargins(0, 0, 0, 0)
+        bottom.addWidget(card(holder, title="Questions worth a look"), 1)
+        self.keyline = text("", wrap=True)
+        change = QPushButton("Change key…")
+        change.clicked.connect(win.choose_key)
+        self.roster = text("", wrap=True)
+        c = card(self.keyline, self.roster, title="Answer key and class list")
+        c.layout().addStretch()
+        c.layout().addWidget(change, 0, Qt.AlignLeft)
+        bottom.addWidget(c, 1)
+        v.addLayout(bottom)
+
+    def refresh(self):
+        e = self.win.exam
+        s = e.summary()
+        show = lambda n, a, b="": (self.tiles[n][0].setText(a), self.tiles[n][1].setText(b))
+        if s:
+            out = len(e.students) - len(e.active)
+            show("Students", str(s["n"]), f"{out} sheet{'s' * (out != 1)} left out" if out else "All sheets scored")
+            show("Mean", f"{s['mean']:.1f}", f"{pct(s['mean'] / s['k'])} of {s['k']} points")
+            show("Median", f"{s['median']:g}", pct(s["median"] / s["k"]))
+            show("Range", f"{s['low']}–{s['high']}", f"{s['counts'][s['k']]} perfect")
+            show("Standard deviation", "–" if s["sd"] is None else f"{s['sd']:.2f}", "points")
+            show("Reliability (KR-20)", "–" if s["kr20"] is None else f"{s['kr20']:.2f}", "hover for meaning")
+        self.chart.set(s)
+        while self.look.count():
+            w = self.look.takeAt(0).widget()
+            if w:
+                w.deleteLater()
+        items = e.items() if s else []
+        flagged = [d for d in items if d["note"] and d["key"] != EVERYONE]
+        shown = flagged[:5] or sorted(items, key=lambda d: d["p"])[:3]
+        if not flagged:
+            self.look.addWidget(text("No problems found. The hardest questions were:", soft=True))
+        for d in shown:
+            b = QPushButton(f"Question {d['q'] + 1}:  {pct(d['p'])} correct" + (f".  {d['note']}" if d["note"] else ""))
+            b.setProperty("link", True)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=0, q=d["q"]: self.win.show_question(q))
+            self.look.addWidget(b)
+        self.look.addStretch()
+        self.keyline.setText(f"Key: {e.key_sheet.where} ({e.nq} questions)")
+        if e.roster:
+            absent = e.absent()
+            self.roster.setText(f"Class list: {len(e.roster)} students, {len(absent)} with no form")
+            self.roster.setToolTip("\n".join(p["name"] for p in absent[:40]))
+        else:
+            self.roster.setText(e.roster_problem or "No class list. Add one to show names and catch ID mistakes.")
+
+
+class QuestionsTab(QSplitter):
+    def __init__(self, win):
+        super().__init__(Qt.Vertical)
+        self.win = win
+        self.t = table(["Question", "Key", "Correct", "Discrimination", "A", "B", "C", "D", "E", "Blank", "Note"])
+        self.t.setItemDelegateForColumn(2, BarDelegate(self.t))
+        self.t.setItemDelegateForColumn(3, NumberDelegate(self.t, 2))
+        self.t.sortByColumn(0, Qt.AscendingOrder)
+        self.t.horizontalHeaderItem(3).setToolTip(
+            "Correlation between getting this question right and the score on the other questions.\n"
+            "Above 0.2 is good. Near zero or negative suggests a problem, unless almost everyone got it right.")
+        h = self.t.horizontalHeader()
+        for c, w in enumerate((90, 80, 190, 120, 55, 55, 55, 55, 55, 65)):
+            h.resizeSection(c, w)
+        h.setStretchLastSection(True)
+        self.t.itemSelectionChanged.connect(self.detail)
+        self.addWidget(self.t)
+        self.title = text("", 14, True)
+        self.chart = ChoiceChart()
+        self.boxes = {l: QCheckBox(l) for l in R.LETTERS}
+        self.any = QCheckBox("Give everyone credit")
+        row = QHBoxLayout()
+        row.addWidget(text("Accept as correct:"))
+        for b in [*self.boxes.values(), self.any]:
+            b.clicked.connect(self.accept)
+            row.addWidget(b)
+        row.addStretch()
+        w = QWidget()
+        w.setLayout(row)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.addWidget(card(self.title, self.chart, w))
+        self.setSizes([420, 300])
+        self.items = []
+
+    def current(self):
+        r = self.t.currentRow()
+        return self.t.item(r, 0).data(Qt.UserRole) if r >= 0 and self.t.item(r, 0) else 0
+
+    def refresh(self):
+        q = self.current()
+        self.items = self.win.exam.items() if self.win.exam.active else []
+        t = self.t
+        t.blockSignals(True)
+        t.setSortingEnabled(False)
+        t.setRowCount(len(self.items))
+        for r, d in enumerate(self.items):
+            t.setItem(r, 0, cell(d["q"] + 1, Qt.AlignCenter, d["q"]))
+            t.setItem(r, 1, cell(key_text(d["key"]), Qt.AlignCenter))
+            t.setItem(r, 2, cell(100 * d["p"]))
+            t.setItem(r, 3, cell("–" if d["disc"] is None else float(d["disc"]), Qt.AlignCenter))
+            for i, l in enumerate([*R.LETTERS, ""]):
+                c = cell(d["counts"][l], Qt.AlignCenter)
+                if l and l in d["key"]:
+                    f = c.font()
+                    f.setBold(True)
+                    c.setFont(f)
+                t.setItem(r, 4 + i, c)
+            t.setItem(r, 10, cell(d["note"]))
+        t.setSortingEnabled(True)
+        t.blockSignals(False)
+        self.select(q)
+
+    def select(self, q):
+        for r in range(self.t.rowCount()):
+            if self.t.item(r, 0).data(Qt.UserRole) == q:
+                self.t.selectRow(r)
+                self.t.scrollToItem(self.t.item(r, 0))
+        self.detail()
+
+    def detail(self):
+        if not self.items:
+            return
+        d = self.items[self.current()]
+        self.title.setText(f"Question {d['q'] + 1}: {pct(d['p'])} correct")
+        self.chart.set(d)
+        for l, b in self.boxes.items():
+            b.setChecked(l in d["key"])
+            b.setEnabled(d["key"] != EVERYONE)
+        self.any.setChecked(d["key"] == EVERYONE)
+
+    def accept(self):
+        q = self.current()
+        e = self.win.exam
+        if self.any.isChecked():
+            k = EVERYONE
+        else:
+            k = "".join(l for l, b in self.boxes.items() if b.isChecked()) or e.key_sheet.letters[q]
+        if not k:
+            k = EVERYONE
+        self.win.change(lambda: e.set_accept(q, k))
+
+
+class IdEdit(QLineEdit):
+    """ID field that also finds class-list students by name."""
+    def __init__(self):
+        super().__init__()
+        self.setPlaceholderText("Type the ID, or a name from the class list")
+        self.setMinimumWidth(300)
+
+    def set_people(self, people):
+        self.map = {f"{p['name']}  ({p['id']})": p["id"] for p in people}
+        c = QCompleter(sorted(self.map), self)
+        c.setCaseSensitivity(Qt.CaseInsensitive)
+        c.setFilterMode(Qt.MatchContains)
+        self.setCompleter(c)
+
+    def value(self):
+        return self.map.get(self.text(), digits(self.text()))
+
+
+class StudentsTab(QSplitter):
+    def __init__(self, win):
+        super().__init__(Qt.Horizontal)
+        self.win, self.st, self.loading = win, None, False
+        left = QWidget()
+        v = QVBoxLayout(left)
+        v.setContentsMargins(0, 10, 0, 0)
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Find a name, ID or page")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.filter)
+        v.addWidget(self.search)
+        self.t = table(["Name", "ID", "Score", "Percent", "To do", "File", "Page"])
+        for c, w in enumerate((170, 95, 60, 70, 170, 120)):
+            self.t.horizontalHeader().resizeSection(c, w)
+        self.t.horizontalHeader().setStretchLastSection(True)
+        self.t.setItemDelegateForColumn(3, NumberDelegate(self.t, 1))
+        self.t.sortByColumn(6, Qt.AscendingOrder)
+        self.t.itemSelectionChanged.connect(self.detail)
+        v.addWidget(self.t)
+        self.addWidget(left)
+        right = QWidget()
+        v = QVBoxLayout(right)
+        v.setContentsMargins(14, 10, 0, 0)
+        self.title = text("", 16, True)
+        self.sub = text("", soft=True, wrap=True)
+        v.addWidget(self.title)
+        v.addWidget(self.sub)
+        row = QHBoxLayout()
+        self.id = IdEdit()
+        self.id.returnPressed.connect(self.save_id)
+        b = QPushButton("Save ID")
+        b.clicked.connect(self.save_id)
+        self.out = QCheckBox("Leave this sheet out")
+        self.out.clicked.connect(lambda on: self.win.change(lambda: self.win.exam.set_excluded(self.st, on)))
+        row.addWidget(self.id, 1)
+        row.addWidget(b)
+        row.addWidget(self.out)
+        v.addLayout(row)
+        self.form = QLabel(alignment=Qt.AlignTop | Qt.AlignHCenter)
+        sa = self.area = QScrollArea()
+        sa.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOn)
+        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sa.setMinimumWidth(320)
+        sa.setWidget(self.form)
+        sa.setWidgetResizable(True)
+        self.grid = QGridLayout()
+        self.grid.setSpacing(4)
+        holder = QWidget()
+        holder.setLayout(self.grid)
+        ans = QScrollArea()
+        ans.setWidgetResizable(True)
+        ans.setFrameShape(QFrame.NoFrame)
+        ans.setWidget(holder)
+        ans.setFixedWidth(190)
+        self.combos = []
+        row = QHBoxLayout()
+        row.addWidget(ans)
+        row.addWidget(sa, 1)
+        v.addLayout(row, 1)
+        self.addWidget(right)
+        self.setSizes([540, 640])
+        self.splitterMoved.connect(lambda *_: self.detail())
+
+    def refresh(self):
+        e = self.win.exam
+        keep = self.st.sheet.key if self.st else None
+        todo = {}
+        for i in e.issues:
+            todo.setdefault(i.student.sheet.key, []).append(i.label if i.kind != "id" else i.why)
+        self.id.set_people(e.roster)
+        t = self.t
+        t.blockSignals(True)
+        t.setSortingEnabled(False)
+        t.setRowCount(len(e.students))
+        for r, s in enumerate(e.students):
+            t.setItem(r, 0, cell(s.person["name"] if s.person else "", data=s.sheet.key))
+            t.setItem(r, 1, cell(s.id))
+            t.setItem(r, 2, cell("–" if s.excluded else s.score, Qt.AlignCenter))
+            t.setItem(r, 3, cell("–" if s.excluded else 100.0 * s.score / e.nq, Qt.AlignCenter))
+            t.setItem(r, 4, cell("Left out" if s.excluded else ", ".join(todo.get(s.sheet.key, []))))
+            t.setItem(r, 5, cell(s.sheet.file))
+            t.setItem(r, 6, cell(s.sheet.page, Qt.AlignCenter))
+        t.setSortingEnabled(True)
+        t.blockSignals(False)
+        if e.roster and t.isColumnHidden(0):
+            t.sortByColumn(0, Qt.AscendingOrder)
+        t.setColumnHidden(0, not e.roster)
+        t.setColumnHidden(5, len(e.files) == 1)
+        self.select(keep)
+        self.filter()
+
+    def select(self, key):
+        for r in range(self.t.rowCount()):
+            if self.t.item(r, 0).data(Qt.UserRole) == key:
+                self.t.selectRow(r)
+                break
+        else:
+            if self.t.rowCount():
+                self.t.selectRow(0)
+        self.detail()
+
+    def filter(self):
+        s = self.search.text().lower()
+        for r in range(self.t.rowCount()):
+            self.t.setRowHidden(r, s not in " ".join(self.t.item(r, c).text() for c in (0, 1, 6)).lower())
+
+    def detail(self):
+        r, e = self.t.currentRow(), self.win.exam
+        if r < 0 or not self.isVisible():
+            return
+        key = self.t.item(r, 0).data(Qt.UserRole)
+        st = self.st = next(s for s in e.students if s.sheet.key == key)
+        self.title.setText((st.person["name"] if st.person else st.id or "No ID") +
+                           ("  ·  left out" if st.excluded else f"  ·  {st.score} of {e.nq}  ({pct(st.score / e.nq)})"))
+        self.sub.setText(st.sheet.where + (f".  {w}" if (w := e.id_problem(st)) and not st.excluded else ""))
+        self.id.setText(st.id)
+        self.out.setChecked(st.excluded)
+        self.loading = True
+        if len(self.combos) != e.nq:
+            while self.grid.count():
+                self.grid.takeAt(0).widget().deleteLater()
+            self.combos = []
+            for q in range(e.nq):
+                c = QComboBox()
+                c.addItems(["blank", *R.LETTERS])
+                c.setAccessibleName(f"Answer to question {q + 1}")
+                c.activated.connect(lambda i, q=q: self.set_answer(q, i))
+                mark = QLabel()
+                self.grid.addWidget(text(str(q + 1), soft=True), q, 0, Qt.AlignRight)
+                self.grid.addWidget(c, q, 1)
+                self.grid.addWidget(mark, q, 2)
+                self.combos.append((c, mark))
+            self.grid.setRowStretch(e.nq, 1)
+        t = theme()
+        for q, (c, mark) in enumerate(self.combos):
+            c.setCurrentIndex(" ABCDE".index(st.letters[q] or " "))
+            good = st.correct[q]
+            mark.setText("✓" if good else f"✗ {key_text(e.accept[q])}")
+            mark.setStyleSheet(f"color:{t['good' if good else 'bad']}; font-weight:600")
+        self.loading = False
+        img = cv2.cvtColor(page_image(st.sheet.path, st.sheet.page), cv2.COLOR_GRAY2BGR)
+        if not st.sheet.error:
+            for q, l in enumerate(st.letters):
+                m, b = R.question_row(q)
+                at = lambda x: (int(40 + R.COLS[b][R.LETTERS.index(x)]), int(40 + m * R.PITCH))
+                if l:
+                    cv2.ellipse(img, at(l), (19, 14), 0, 0, 360, (23, 138, 0) if st.correct[q] else (40, 40, 210), 3, cv2.LINE_AA)
+                if not st.correct[q]:
+                    for k in e.accept[q]:
+                        cv2.ellipse(img, at(k), (19, 14), 0, 0, 360, (224, 125, 37), 2, cv2.LINE_AA)
+        self.form.setPixmap(scaled(pixmap(img), min(760, self.area.viewport().width() - 4)))
+
+    def set_answer(self, q, i):
+        if not self.loading:
+            self.win.change(lambda: self.win.exam.set_answer(self.st, q, " ABCDE"[i].strip()))
+
+    def save_id(self):
+        if self.st:
+            self.win.change(lambda: self.win.exam.set_id(self.st, self.id.value()))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self.detail)
+
+
+class ReviewTab(QSplitter):
+    def __init__(self, win):
+        super().__init__(Qt.Horizontal)
+        self.win, self.row, self.issue = win, 0, None
+        self.list = QListWidget()
+        self.list.currentRowChanged.connect(self.show_issue)
+        self.addWidget(self.list)
+        self.card = QWidget()
+        self.card.setFocusPolicy(Qt.StrongFocus)
+        self.card.installEventFilter(self)
+        self.list.installEventFilter(self)
+        v = QVBoxLayout(self.card)
+        v.setContentsMargins(28, 24, 28, 24)
+        v.setSpacing(12)
+        self.title, self.why = text("", 20, True), text("", 14, wrap=True)
+        self.where = text("", soft=True)
+        self.pic = QLabel()
+        self.pic.setProperty("paper", True)
+        self.pic2 = QLabel()
+        self.pic2.setProperty("paper", True)
+        for w in (self.title, self.why, self.where, self.pic, self.pic2):
+            v.addWidget(w, 0, Qt.AlignLeft if w in (self.pic, self.pic2) else Qt.Alignment())
+        self.choices = QWidget()
+        h = QHBoxLayout(self.choices)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.buttons = {}
+        for l in [*R.LETTERS, ""]:
+            b = QPushButton(l or "Blank")
+            b.setMinimumSize(54, 38)
+            b.clicked.connect(lambda _=0, l=l: self.choose(l))
+            b.setFocusPolicy(Qt.NoFocus)
+            h.addWidget(b)
+            self.buttons[l] = b
+        h.addStretch()
+        v.addWidget(self.choices)
+        self.idrow = QWidget()
+        g = QVBoxLayout(self.idrow)
+        g.setContentsMargins(0, 0, 0, 0)
+        h = QHBoxLayout()
+        self.id = IdEdit()
+        self.id.returnPressed.connect(self.save_id)
+        b = QPushButton("Save ID")
+        b.clicked.connect(self.save_id)
+        h.addWidget(self.id)
+        h.addWidget(b)
+        h.addStretch()
+        g.addLayout(h)
+        self.sugg = QHBoxLayout()
+        g.addLayout(self.sugg)
+        v.addWidget(self.idrow)
+        h = QHBoxLayout()
+        self.keep = QPushButton()
+        self.keep.clicked.connect(self.confirm)
+        self.keep.setFocusPolicy(Qt.NoFocus)
+        self.leave = QPushButton("Leave this sheet out")
+        self.leave.clicked.connect(lambda: self.act(lambda: self.win.exam.set_excluded(self.issue.student, True)))
+        self.open = QPushButton("See the whole sheet")
+        self.open.clicked.connect(lambda: self.win.show_student(self.issue.student.sheet.key))
+        for b in (self.keep, self.leave, self.open):
+            h.addWidget(b)
+        h.addStretch()
+        v.addLayout(h)
+        self.hint = text("", 11, soft=True)
+        v.addWidget(self.hint)
+        v.addStretch()
+        self.done = text("Nothing left to review.\n\nYou can export the grades now.", 16, soft=True)
+        self.done.setAlignment(Qt.AlignCenter)
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self.card)
+        self.stack.addWidget(self.done)
+        self.addWidget(self.stack)
+        self.setSizes([330, 850])
+
+    def refresh(self):
+        e = self.win.exam
+        self.id.set_people(e.roster)
+        self.list.blockSignals(True)
+        self.list.clear()
+        for i in e.issues:
+            s = i.student
+            who = s.person["name"] if s.person else s.id or "No ID"
+            it = QListWidgetItem(f"{i.label}:  {i.why}\n{who}, page {s.sheet.page}")
+            it.setSizeHint(QSize(100, 48))
+            self.list.addItem(it)
+        self.list.blockSignals(False)
+        self.stack.setCurrentIndex(0 if e.issues else 1)
+        if e.issues:
+            self.row = min(self.row, len(e.issues) - 1)
+            self.list.setCurrentRow(self.row)
+            self.show_issue(self.row)
+        else:
+            self.issue = None
+
+    def show_issue(self, r):
+        e = self.win.exam
+        if not 0 <= r < len(e.issues) or not self.isVisible():
+            return
+        self.row, i = r, e.issues[r]
+        self.issue, s = i, i.student
+        isq = isinstance(i.kind, int)
+        self.title.setText(i.label)
+        self.why.setText(i.why + (f".  Read as {answer_text(s.letters[i.kind])}; the key is {key_text(e.accept[i.kind])}." if isq else ""))
+        self.where.setText(s.sheet.where)
+        img = page_image(s.sheet.path, s.sheet.page)
+        self.pic2.hide()
+        if isq:
+            m, b = R.question_row(i.kind)
+            y, x = int(40 + m * R.PITCH), 80 if b == 0 else 345
+            self.pic.setPixmap(scaled(pixmap(img[max(0, y - 72):y + 73, x:x + 225]), 560))
+        elif i.kind == "id":
+            self.pic.setPixmap(scaled(pixmap(s.sheet.name_img), 520) if s.sheet.name_img is not None else QPixmap())
+            if not s.sheet.error:
+                self.pic2.setPixmap(scaled(pixmap(img[1100:1412, 600:995]), 330))
+                self.pic2.show()
+        else:
+            self.pic.setPixmap(scaled(pixmap(img[:1450]), 420))
+        self.choices.setVisible(isq)
+        self.idrow.setVisible(i.kind == "id")
+        self.leave.setVisible(not isq)
+        self.keep.setVisible(True)
+        if isq:
+            for l, b in self.buttons.items():
+                b.setProperty("primary", l == s.letters[i.kind])
+                b.style().unpolish(b)
+                b.style().polish(b)
+            self.keep.setText(f"Keep {answer_text(s.letters[i.kind])}")
+            self.hint.setText("Keyboard: Return keeps the reading, A–E changes it, Space means blank, ↑ ↓ move.")
+        else:
+            self.keep.setText({"id": "Leave as it is", "page": "Enter it by hand", "extra": "That's fine"}[i.kind])
+            self.hint.setText({"id": "Students whose ID is not settled are left out of the Brightspace file.",
+                               "page": "Entering by hand opens the sheet with every answer blank.",
+                               "extra": "Those marks don't affect the score."}[i.kind])
+        if i.kind == "id":
+            self.id.setText(s.id)
+            self.id.selectAll()
+            while self.sugg.count():
+                w = self.sugg.takeAt(0).widget()
+                if w:
+                    w.deleteLater()
+            for p in e.suggestions(s):
+                b = QPushButton(f"{p['name']}  ({p['id']})")
+                b.clicked.connect(lambda _=0, p=p: self.act(lambda: e.set_id(s, p["id"])))
+                self.sugg.addWidget(b)
+            if self.sugg.count():
+                self.sugg.insertWidget(0, text("Close matches:", soft=True))
+            self.sugg.addStretch()
+            self.id.setFocus()
+        elif self.win.tabs.currentWidget() is self:
+            self.card.setFocus()
+
+    def act(self, f):
+        if self.issue:
+            self.win.change(f)
+
+    def choose(self, letter):
+        self.act(lambda: self.win.exam.set_answer(self.issue.student, self.issue.kind, letter))
+
+    def save_id(self):
+        v = self.id.value()
+        if v:
+            before = self.issue.token
+            self.act(lambda: self.win.exam.set_id(self.issue.student, v))
+            if any(i.token == before for i in self.win.exam.issues):
+                self.win.statusBar().showMessage("That is the same ID, and it still needs attention.", 5000)
+
+    def confirm(self):
+        if self.issue.kind == "page":
+            st = self.issue.student
+            self.win.change(lambda: self.win.exam.set_excluded(st, False))
+            self.win.show_student(st.sheet.key)
+        else:
+            self.act(lambda: self.win.exam.confirm(self.issue))
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.KeyPress and self.issue and isinstance(self.issue.kind, int) and not ev.modifiers() & (Qt.ControlModifier | Qt.MetaModifier):
+            k = ev.text().upper()
+            if k and k in R.LETTERS:
+                self.choose(k)
+                return True
+            if ev.key() == Qt.Key_Space:
+                self.choose("")
+                return True
+            if ev.key() in (Qt.Key_Return, Qt.Key_Enter):
+                self.confirm()
+                return True
+            if obj is self.card and ev.key() in (Qt.Key_Up, Qt.Key_Down):
+                self.list.setCurrentRow(max(0, min(self.list.count() - 1, self.row + (1 if ev.key() == Qt.Key_Down else -1))))
+                return True
+        return super().eventFilter(obj, ev)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, lambda: self.show_issue(self.row))
+
+
+# ---------------------------------------------------------------- dialogs
+class KeyDialog(QDialog):
+    def __init__(self, win):
+        super().__init__(win)
+        self.setWindowTitle("Choose the answer key")
+        self.resize(760, 640)
+        e = self.exam = win.exam
+        v = QVBoxLayout(self)
+        found = [s for s in e.sheets if s.count]
+        v.addWidget(text("Which page is the key?" if e.key_sheet else
+                         ("More than one sheet looks like a key. Which one should be used?" if len(found) > 1 else
+                          "No sheet has its Item Count filled in, so please point out the key."), 14, True, wrap=True))
+        row = QHBoxLayout()
+        self.list = QListWidget()
+        self.sheets = found + [s for s in e.sheets if not s.count and not s.error]
+        for s in self.sheets:
+            self.list.addItem(("★ " if s.count else "") + s.where)
+        self.pic = QLabel(alignment=Qt.AlignCenter)
+        row.addWidget(self.list, 1)
+        row.addWidget(self.pic, 1)
+        v.addLayout(row, 1)
+        self.n = QSpinBox()
+        self.n.setRange(1, 50)
+        f = QFormLayout()
+        f.addRow("Number of questions:", self.n)
+        v.addLayout(f)
+        self.msg = text("", wrap=True)
+        v.addWidget(self.msg)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.ok = bb.button(QDialogButtonBox.Ok)
+        self.ok.setText("Use this key")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.list.currentRowChanged.connect(self.pick)
+        self.n.valueChanged.connect(self.check)
+        if self.sheets:
+            self.list.setCurrentRow(self.sheets.index(e.key_sheet) if e.key_sheet in self.sheets else 0)
+        else:
+            self.ok.setEnabled(False)
+
+    def pick(self, r):
+        s = self.sheets[r]
+        self.pic.setPixmap(scaled(pixmap(page_image(s.path, s.page)[:1450]), 330))
+        self.n.setValue(s.count or max([q + 1 for q in range(50) if s.letters[q]], default=1))
+        self.check()
+
+    def check(self):
+        s = self.sheets[self.list.currentRow()]
+        missing = [str(q + 1) for q in range(self.n.value()) if not s.letters[q]]
+        self.ok.setEnabled(not missing)
+        self.msg.setText(f"No clear answer on this page for question {', '.join(missing)}." if missing else
+                         "Answers: " + " ".join(s.letters[:self.n.value()]))
+
+    def result_(self):
+        return self.sheets[self.list.currentRow()].key, self.n.value()
+
+
+class BrightspaceDialog(QDialog):
+    def __init__(self, win):
+        super().__init__(win)
+        self.win, e = win, win.exam
+        self.setWindowTitle("Export grades for Brightspace")
+        self.setMinimumWidth(560)
+        v = QVBoxLayout(self)
+        v.setSpacing(12)
+        f = QFormLayout()
+        f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        self.item = QComboBox()
+        self.item.setEditable(True)
+        self.item.setMinimumWidth(320)
+        self.item.addItems(e.roster_items)
+        self.item.setCurrentText(e.state["name"])
+        self.item.setToolTip("Must match the grade item's name in Brightspace exactly.")
+        f.addRow("Grade item in Brightspace:", self.item)
+        self.raw = QRadioButton(f"Points (out of {e.nq})")
+        self.scale = QRadioButton("Rescale to")
+        self.raw.setChecked(True)
+        self.out = QDoubleSpinBox()
+        self.out.setRange(1, 10000)
+        self.out.setDecimals(1)
+        self.out.setValue(100)
+        self.out.setPrefix("out of ")
+        h = QHBoxLayout()
+        for w in (self.raw, self.scale, self.out):
+            h.addWidget(w)
+        h.addStretch()
+        f.addRow("Grade:", h)
+        self.prefix = QLineEdit(e.state["prefix"])
+        self.prefix.setMaximumWidth(80)
+        self.prefix.setToolTip("Added before each ID number, for example N12345678.")
+        if not e.roster:
+            f.addRow("Letters before the ID:", self.prefix)
+        v.addLayout(f)
+        self.info = text("", wrap=True)
+        v.addWidget(self.info)
+        self.preview = QLabel()
+        self.preview.setTextFormat(Qt.PlainText)
+        self.preview.setStyleSheet("font-family: Menlo, monospace; font-size: 12px")
+        v.addWidget(card(self.preview))
+        tip = ("IDs are written exactly as they appear in your class list." if e.roster else
+               "Tip: with a class list (a gradebook exported from Brightspace), IDs are checked and written exactly as Brightspace expects.")
+        v.addWidget(text(tip, 11, soft=True, wrap=True))
+        bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        self.ok = bb.button(QDialogButtonBox.Save)
+        bb.accepted.connect(self.save)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+        self.item.currentTextChanged.connect(self.update_)
+        self.prefix.textChanged.connect(self.update_)
+        self.raw.toggled.connect(self.update_)
+        self.out.valueChanged.connect(self.update_)
+        self.update_()
+
+    def args(self):
+        return self.item.currentText(), (self.out.value() if self.scale.isChecked() else None), self.prefix.text()
+
+    def update_(self):
+        self.out.setEnabled(self.scale.isChecked())
+        try:
+            rows, skipped = self.win.exam.brightspace_rows(*self.args())
+        except ExamError as x:
+            self.info.setText(str(x))
+            self.preview.setText("")
+            self.ok.setEnabled(False)
+            return
+        msg = f"{len(rows) - 1} grades will be exported."
+        if skipped:
+            msg += f" {len(skipped)} will be left out because the ID isn't settled; fix them in Review."
+        answers = sum(isinstance(i.kind, int) for i in self.win.exam.issues)
+        if answers:
+            msg += f" {answers} answer{'s' * (answers != 1)} still need{'s' * (answers == 1)} review."
+        self.info.setText(msg)
+        self.preview.setText("\n".join(",".join(r) for r in rows[:4]) + ("\n…" if len(rows) > 4 else ""))
+        self.ok.setEnabled(len(rows) > 1)
+
+    def save(self):
+        item, out, prefix = self.args()
+        path = self.win.ask_save(f"{item.strip()} Brightspace.csv", "CSV file (*.csv)")
+        if not path:
+            return
+        e = self.win.exam
+        try:
+            n, skipped = e.write_brightspace(path, item, out, prefix)
+        except (OSError, ExamError) as x:
+            QMessageBox.warning(self, APP, f"The file could not be saved.\n\n{x}")
+            return
+        e.state.update(prefix=prefix)
+        e.save()
+        self.accept()
+        self.win.statusBar().showMessage(f"Saved {n} grades to {path}", 15000)
+
+
+# ---------------------------------------------------------------- window
+class Loader(QThread):
+    step, ready, failed = Signal(int, int), Signal(object), Signal(str)
+
+    def __init__(self, paths):
+        super().__init__()
+        self.paths, self.stop = paths, False
+
+    def run(self):
+        def progress(a, b):
+            self.step.emit(a, b)
+            return not self.stop
+        try:
+            self.ready.emit(Exam(self.paths, progress))
+        except ExamError as x:
+            self.failed.emit(str(x))
+        except Exception as x:
+            self.failed.emit(f"Something went wrong while reading the PDFs ({type(x).__name__}: {x}).")
+
+
+class DropZone(QFrame):
+    def __init__(self, win):
+        super().__init__()
+        self.setObjectName("drop")
+        v = QVBoxLayout(self)
+        v.setAlignment(Qt.AlignCenter)
+        v.setSpacing(12)
+        v.addWidget(text("Drop your scanned PDFs here", 22, True), 0, Qt.AlignCenter)
+        v.addWidget(text("Include the key with the student forms. It can be on any page.", 13, soft=True), 0, Qt.AlignCenter)
+        b = QPushButton("Choose PDFs…")
+        b.setProperty("primary", True)
+        b.clicked.connect(win.choose_pdfs)
+        v.addWidget(b, 0, Qt.AlignCenter)
+        v.addSpacing(14)
+        v.addWidget(text("Works with Scantron form 95946. Everything stays on this computer.", 11, soft=True), 0, Qt.AlignCenter)
+
+
+class Window(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.exam, self.loader = None, None
+        self.setWindowTitle(APP)
+        self.resize(1240, 860)
+        self.setAcceptDrops(True)
+        self.settings = QSettings("ScantronScorer", APP)
+        self.stack = QStackedWidget()
+        self.setCentralWidget(self.stack)
+        start = QWidget()
+        v = QVBoxLayout(start)
+        v.setContentsMargins(60, 60, 60, 60)
+        v.addWidget(DropZone(self))
+        self.stack.addWidget(start)
+        load = QWidget()
+        v = QVBoxLayout(load)
+        v.setAlignment(Qt.AlignCenter)
+        self.status = text("Reading forms…", 16)
+        self.bar = QProgressBar()
+        self.bar.setFixedWidth(380)
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(lambda: setattr(self.loader, "stop", True))
+        for w in (self.status, self.bar, cancel):
+            v.addWidget(w, 0, Qt.AlignCenter)
+        self.stack.addWidget(load)
+        main = QWidget()
+        v = QVBoxLayout(main)
+        v.setContentsMargins(20, 14, 20, 8)
+        row = QHBoxLayout()
+        self.name = QLineEdit()
+        self.name.setObjectName("exam")
+        self.name.setToolTip("Exam name (click to change)")
+        self.name.setMaximumWidth(380)
+        self.name.editingFinished.connect(self.rename)
+        row.addWidget(self.name)
+        row.addStretch()
+        for label, f in (("Open other PDFs…", self.choose_pdfs), ("Add class list…", self.choose_roster)):
+            b = QPushButton(label)
+            b.clicked.connect(f)
+            row.addWidget(b)
+        self.export = QPushButton("Export")
+        self.export.setProperty("primary", True)
+        menu = QMenu(self.export)
+        menu.addAction("Grades for Brightspace (CSV)…", self.export_brightspace)
+        menu.addAction("Full results and statistics (Excel)…", self.export_excel)
+        self.export.setMenu(menu)
+        row.addWidget(self.export)
+        v.addLayout(row)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.summary, self.questions, self.students, self.review = SummaryTab(self), QuestionsTab(self), StudentsTab(self), ReviewTab(self)
+        for w, n in ((self.summary, "Summary"), (self.questions, "Questions"), (self.students, "Students"), (self.review, "Review")):
+            self.tabs.addTab(w, n)
+        v.addWidget(self.tabs)
+        self.stack.addWidget(main)
+        self.menus()
+        self.style_()
+
+    def menus(self):
+        def add(menu, label, f, key=None):
+            a = QAction(label, self)
+            if key:
+                a.setShortcut(key)
+            a.triggered.connect(lambda: f())
+            menu.addAction(a)
+            return a
+        m = self.menuBar().addMenu("File")
+        add(m, "Open PDFs…", self.choose_pdfs, QKeySequence.Open)
+        self.only = [add(m, "Add Class List…", self.choose_roster), add(m, "Export for Brightspace…", self.export_brightspace, "Ctrl+E"),
+                     add(m, "Export to Excel…", self.export_excel, "Ctrl+Shift+E")]
+        m = self.menuBar().addMenu("Edit")
+        self.only.append(add(m, "Undo Correction", self.undo, QKeySequence.Undo))
+        for a in self.only:
+            a.setEnabled(False)
+
+    def style_(self):
+        t = theme()
+        self.setStyleSheet(f"""
+            QMainWindow, QStackedWidget, QScrollArea, QScrollArea > QWidget > QWidget {{ background: {t['page']}; }}
+            QLabel {{ color: {t['ink']}; background: transparent; }}
+            QLabel[soft="true"] {{ color: {t['soft']}; }}
+            QLabel[paper="true"] {{ background: white; border: 1px solid {t['border']}; padding: 6px; }}
+            QFrame[card="true"] {{ background: {t['card']}; border: 1px solid {t['border']}; border-radius: 10px; }}
+            QFrame[card="true"] .QWidget {{ background: transparent; }}
+            QCheckBox, QRadioButton {{ color: {t['ink']}; background: transparent; }}
+            QFrame#drop {{ border: 2px dashed {t['axis']}; border-radius: 18px; background: {t['card']}; }}
+            QLineEdit {{ border: 1px solid {t['axis']}; border-radius: 6px; padding: 6px; background: {t['card']}; color: {t['ink']}; }}
+            QLineEdit:focus {{ border-color: {t['blue']}; }}
+            QLineEdit#exam {{ font-size: 20px; font-weight: 600; border: 1px solid transparent; background: transparent; padding: 4px; color: {t['ink']}; }}
+            QLineEdit#exam:hover, QLineEdit#exam:focus {{ border-color: {t['axis']}; border-radius: 6px; background: {t['card']}; }}
+            QPushButton {{ padding: 7px 14px; border-radius: 7px; border: 1px solid {t['axis']}; background: {t['card']}; color: {t['ink']}; }}
+            QPushButton:hover {{ border-color: {t['blue']}; }}
+            QPushButton:focus {{ border: 2px solid {t['blue']}; padding: 6px 13px; }}
+            QPushButton:disabled {{ color: {t['soft']}; }}
+            QPushButton[primary="true"] {{ background: #2370cd; border-color: #2370cd; color: white; font-weight: 600; }}
+            QPushButton[link="true"] {{ border: none; background: transparent; text-align: left; padding: 4px 0; }}
+            QPushButton[link="true"]:hover {{ text-decoration: underline; }}
+            QTableWidget, QListWidget {{ border: 1px solid {t['border']}; background: {t['card']}; alternate-background-color: {t['page']}; color: {t['ink']}; }}
+            QListWidget::item {{ padding: 4px 8px; border-bottom: 1px solid {t['grid']}; }}
+            QTableWidget::item:selected, QListWidget::item:selected {{ background: #2370cd; color: white; }}
+        """)
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.PaletteChange and not getattr(self, "_styling", False):
+            self._styling = True
+            QTimer.singleShot(0, self.restyle)
+        super().changeEvent(e)
+
+    def restyle(self):
+        self.style_()
+        self._styling = False
+
+    # opening ---------------------------------------------------------------
+    def dragEnterEvent(self, e):
+        if any(u.isLocalFile() for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        paths = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        csvs = [p for p in paths if p.lower().endswith(".csv")]
+        if csvs and self.exam and len(csvs) == len(paths):
+            self.add_roster(csvs[0])
+        else:
+            self.load([p for p in paths if p not in csvs])
+
+    def folder(self):
+        return self.settings.value("folder", str(Path.home()))
+
+    def choose_pdfs(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Choose the scanned PDFs for one exam", self.folder(), "PDF files (*.pdf)")
+        if files:
+            self.load(files)
+
+    def load(self, paths):
+        if not paths or (self.loader and self.loader.isRunning()):
+            return
+        self.settings.setValue("folder", str(Path(paths[0]).parent))
+        self.bar.setRange(0, 0)
+        self.status.setText("Opening…")
+        self.stack.setCurrentIndex(1)
+        self.loader = Loader(paths)
+        self.loader.step.connect(self.progress)
+        self.loader.ready.connect(self.loaded)
+        self.loader.failed.connect(self.failed)
+        self.loader.start()
+
+    def progress(self, a, b):
+        self.bar.setRange(0, b)
+        self.bar.setValue(a)
+        self.status.setText(f"Reading form {a} of {b}")
+
+    def failed(self, msg):
+        self.stack.setCurrentIndex(2 if self.exam else 0)
+        if msg != "Cancelled.":
+            QMessageBox.warning(self, APP, msg)
+
+    def loaded(self, exam):
+        old, self.exam = self.exam, exam
+        if not exam.key_sheet or not exam.nq or not all(exam.accept):
+            d = KeyDialog(self)
+            if not d.exec():
+                self.exam = old
+                self.stack.setCurrentIndex(2 if old else 0)
+                return
+            exam.set_key(*d.result_())
+        self.students.st = None
+        self.review.row = 0
+        self.students.search.clear()
+        self.name.setText(exam.state["name"])
+        for a in self.only:
+            a.setEnabled(True)
+        self.stack.setCurrentIndex(2)
+        self.tabs.setCurrentIndex(0)
+        self.refresh()
+        self.tabs.setFocus()
+        if exam.roster_problem:
+            self.statusBar().showMessage(exam.roster_problem, 12000)
+
+    # changes ---------------------------------------------------------------
+    def refresh(self):
+        for w in (self.summary, self.questions, self.students, self.review):
+            w.refresh()
+        n = len(self.exam.issues)
+        self.tabs.setTabText(3, f"Review ({n})" if n else "Review ✓")
+
+    def change(self, f):
+        try:
+            f()
+        except OSError as x:
+            QMessageBox.warning(self, APP, f"Your correction could not be saved to disk.\n\n{x}")
+        self.refresh()
+
+    def undo(self):
+        self.change(self.exam.undo)
+        self.name.setText(self.exam.state["name"])
+
+    def rename(self):
+        n = self.name.text().strip()
+        if self.exam and n and n != self.exam.state["name"]:
+            self.change(lambda: self.exam.edit(lambda s: s.update(name=n)))
+        elif self.exam:
+            self.name.setText(self.exam.state["name"])
+
+    def choose_key(self):
+        d = KeyDialog(self)
+        if d.exec() and d.result_() != (self.exam.state["key"], self.exam.state["nq"]):
+            self.change(lambda: self.exam.set_key(*d.result_()))
+
+    def choose_roster(self):
+        box = QMessageBox(self)
+        box.setWindowTitle(APP)
+        box.setText("Add a class list from Brightspace")
+        box.setInformativeText("In Brightspace, go to Grades, then Enter Grades, then Export. Choose Org Defined ID as the key field, "
+                               "include First Name and Last Name, and export to CSV. Then choose that file here.")
+        pick = box.addButton("Choose File…", QMessageBox.AcceptRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is pick:
+            f, _ = QFileDialog.getOpenFileName(self, "Choose the Brightspace export", self.folder(), "CSV files (*.csv)")
+            if f:
+                self.add_roster(f)
+
+    def add_roster(self, f):
+        try:
+            self.exam.load_roster(f)
+        except (ExamError, OSError) as x:
+            QMessageBox.warning(self, APP, str(x))
+            return
+        self.refresh()
+        hit = sum(bool(s.person) for s in self.exam.active)
+        self.statusBar().showMessage(f"{hit} of {len(self.exam.active)} forms matched the class list.", 12000)
+
+    def show_question(self, q):
+        self.tabs.setCurrentWidget(self.questions)
+        self.questions.select(q)
+
+    def show_student(self, key):
+        self.students.search.clear()
+        self.tabs.setCurrentWidget(self.students)
+        self.students.select(key)
+
+    # exports ---------------------------------------------------------------
+    def ask_save(self, name, kind):
+        name = name.replace("/", "-").replace(":", "-")
+        f, _ = QFileDialog.getSaveFileName(self, "Save", str(Path(self.folder()) / name), kind)
+        return f
+
+    def export_brightspace(self):
+        if not self.exam.active:
+            return
+        BrightspaceDialog(self).exec()
+
+    def export_excel(self):
+        if not self.exam.active:
+            return
+        f = self.ask_save(f"{self.exam.state['name']} results.xlsx", "Excel workbook (*.xlsx)")
+        if f:
+            try:
+                self.exam.write_excel(f)
+                self.statusBar().showMessage(f"Saved {f}", 15000)
+            except OSError as x:
+                QMessageBox.warning(self, APP, f"The file could not be saved.\n\n{x}")
+
+
+def main():
+    if "--check" in sys.argv:           # read PDFs without a window and print totals
+        e = Exam(sys.argv[sys.argv.index("--check") + 1:], use_saved=False)
+        print(e.key_sheet.where, {k: v for k, v in e.summary().items() if k != "counts"}, len(e.issues), "to review")
+        return
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP)
+    w = Window()
+    w.show()
+    if len(sys.argv) > 1:
+        w.load(sys.argv[1:])
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

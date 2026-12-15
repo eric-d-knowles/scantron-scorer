@@ -1,0 +1,15 @@
+# Student data must never be committed
+output/
+*.pdf
+*.csv
+*.tsv
+*.xls
+*.xlsx
+
+# Built or local files
+.venv/
+dist/
+build/
+*.spec
+__pycache__/
+.DS_Store

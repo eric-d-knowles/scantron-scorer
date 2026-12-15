@@ -1,0 +1,7 @@
+numpy==2.5.5
+opencv-python-headless==5.1.0.95
+openpyxl==3.1.5
+pillow==13.0.0
+pyinstaller==6.22.3
+pypdfium2==5.15.2
+PySide6_Essentials==6.12.1
