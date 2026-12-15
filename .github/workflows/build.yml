@@ -86,9 +86,9 @@ jobs:
       - name: Install from the disk image and test the installed app
         run: |
           .venv/bin/python tests/make_demo.py demo
-          hdiutil attach -quiet -nobrowse -mountpoint disk dist/ScantronScorer-Mac-${{ matrix.name }}.dmg
+          hdiutil attach -quiet -nobrowse -mountpoint "$PWD/disk" dist/ScantronScorer-Mac-${{ matrix.name }}.dmg
           ditto "disk/Scantron Scorer.app" "/Applications/Scantron Scorer.app"
-          hdiutil detach -quiet disk
+          hdiutil detach -quiet "$PWD/disk"
           exe="/Applications/Scantron Scorer.app/Contents/MacOS/Scantron Scorer"
           file "$exe" | grep ${{ matrix.arch }}
           codesign --verify --deep --strict "/Applications/Scantron Scorer.app"
