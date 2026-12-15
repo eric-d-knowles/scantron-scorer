@@ -1,4 +1,4 @@
-"""Screenshots of every screen, using the fake exam:  screenshots.py OUTDIR"""
+"""Screenshots of every screen, using the fake exam:  screenshots.py OUTDIR [dark]"""
 import subprocess, sys, tempfile, time
 from pathlib import Path
 here, out = Path(__file__).parent, Path(sys.argv[1])
@@ -11,6 +11,8 @@ tmp = Path(tempfile.mkdtemp())
 X.STATE_DIR = tmp / "state"
 subprocess.run([sys.executable, here / "make_demo.py", tmp / "demo"], check=True)
 app = A.QApplication([])
+if "dark" in sys.argv:
+    app.styleHints().setColorScheme(A.Qt.ColorScheme.Dark)
 w = A.Window()
 w.settings = A.QSettings(str(tmp / "s.ini"), A.QSettings.IniFormat)
 w.setAttribute(A.Qt.WA_DontShowOnScreen)

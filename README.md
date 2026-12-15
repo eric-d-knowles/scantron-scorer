@@ -1,6 +1,6 @@
 # Scantron Scorer
 
-Score a stack of scanned Scantron forms on your Mac. Drop in the PDFs, check
+Score a stack of scanned Scantron forms on your Mac or Windows PC. Drop in the PDFs, check
 anything the app wasn't sure about, and export the grades to Brightspace or Excel.
 
 ![Summary of a 60-student exam, with a chart of scores](docs/summary.png)
@@ -9,11 +9,21 @@ anything the app wasn't sure about, and export the grades to Brightspace or Exce
 
 ## What you need
 
-- A Mac
+- A Mac, or a PC with 64-bit Windows 10 or 11
 - Exams taken on **Scantron form 95946** (50 questions, A–E). Other forms won't work.
 - The forms scanned to **PDF**, one form per page. The app was developed with black-and-white scans at 200 dpi.
 
-## Install
+## Install on Windows
+
+1. Sign in to GitHub and open the [Windows builds](https://github.com/eric-d-knowles/scantron-scorer/actions/workflows/windows.yml?query=is%3Asuccess).
+2. Open the newest one, and under **Artifacts** download **ScantronScorer-Windows**.
+3. Unzip it and run **ScantronScorer-Setup**. You don't need to be an administrator.
+
+Windows may say it "protected your PC", because the installer isn't digitally signed.
+Choose **More info**, then **Run anyway**. Some managed PCs don't allow this; ask your
+IT department. To update, install the newer version over the old one.
+
+## Install on a Mac
 
 You need [Python 3.12 or newer](https://www.python.org/downloads/). Download this
 project, open Terminal in its folder, and run:
@@ -40,7 +50,7 @@ If the app can't tell which page is the key, it asks you.
 ### Check what the app wasn't sure about
 
 **Review** collects faint marks, erasures, double marks, blanks and problem IDs.
-Press Return to keep the app's reading, or a letter to change it. Blank
+Press Return (Enter on Windows) to keep the app's reading, or a letter to change it. Blank
 and double-marked answers count as wrong unless you change them.
 
 ![Reviewing a student ID that isn't on the class list](docs/review.png)
@@ -87,8 +97,9 @@ each ID number, which you can change when exporting.
 
 - Nothing is sent over the internet. Your scans are never changed.
 - Corrections are saved automatically and come back when you open the same PDFs. They
-  include student IDs and are kept in `~/Library/Application Support/Scantron Scorer`.
-  Delete that folder to erase them.
+  include student IDs. To erase them, delete this folder:
+  - Mac: `~/Library/Application Support/Scantron Scorer`
+  - Windows: `%LOCALAPPDATA%\Scantron Scorer Data` (uninstalling the app leaves it in place)
 - Exported files contain student records, so store them accordingly.
 
 ## If something goes wrong
@@ -108,7 +119,8 @@ each ID number, which you can change when exporting.
 | `exam.py` | Corrections, scoring, statistics and exports |
 | `app.py` | The interface (PySide6) |
 | `score.py` | Command-line version: `.venv/bin/python score.py FOLDER -o results.xlsx` |
-| `build.sh` | Builds the app into `dist/` |
+| `build.sh` | Builds the Mac app into `dist/` |
+| `windows/build.ps1` | Builds the Windows app and installer (needs [Inno Setup 6](https://jrsoftware.org/isdl.php)) |
 
 The tests make their own fake exam, so no student data is needed:
 
@@ -116,6 +128,9 @@ The tests make their own fake exam, so no student data is needed:
 .venv/bin/python tests/test_demo.py
 .venv/bin/python tests/test_app.py
 ```
+
+On Windows, use `.venv\Scripts\python` instead. Every push to `main` builds, installs
+and tests the Windows version on GitHub.
 
 `.gitignore` blocks PDFs, CSVs and spreadsheets so that student records aren't
 committed by accident. Please keep it that way.

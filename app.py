@@ -15,6 +15,8 @@ import reader as R
 from exam import EVERYONE, Exam, ExamError, digits, page_image
 
 APP = "Scantron Scorer"
+HERE = Path(__file__).parent
+DRAW_MARKS = sys.platform == "win32"
 ENTER = "Return" if sys.platform == "darwin" else "Enter"
 LIGHT = dict(card="#ffffff", page="#f9f9f9", ink="#191919", soft="#666666", grid="#e7e7e7", axis="#c2c2c2",
              blue="#257de0", muted="#c2c2c2", good="#006c10", bad="#b3261e", border="#e0e0e0")
@@ -1085,7 +1087,16 @@ class Window(QMainWindow):
 
     def style_(self):
         t = theme()
-        self.setStyleSheet(f"""
+        # the Windows 11 style loses the dot and box of selected options under a style sheet
+        marks = f"""
+            QCheckBox::indicator, QRadioButton::indicator {{ width: 15px; height: 15px; border: 1px solid {t['soft']}; background: {t['card']}; }}
+            QCheckBox::indicator {{ border-radius: 4px; }}
+            QRadioButton::indicator {{ border-radius: 8px; }}
+            QCheckBox::indicator:checked {{ background: #2370cd; border-color: #2370cd; image: url("{(HERE / 'check.png').as_posix()}"); }}
+            QRadioButton::indicator:checked {{ width: 7px; height: 7px; border: 5px solid #2370cd; border-radius: 8px; background: white; }}
+            QCheckBox::indicator:focus, QRadioButton::indicator:focus {{ border-color: {t['blue']}; }}
+        """ if DRAW_MARKS else ""
+        self.setStyleSheet(marks + f"""
             QMainWindow, QStackedWidget, QScrollArea, QScrollArea > QWidget > QWidget {{ background: {t['page']}; }}
             QLabel {{ color: {t['ink']}; background: transparent; }}
             QLabel[soft="true"] {{ color: {t['soft']}; }}
@@ -1285,7 +1296,7 @@ def main():
     app = QApplication(sys.argv)
     app.setApplicationName(APP)
     if sys.platform == "win32":         # macOS takes the icon from the app bundle
-        app.setWindowIcon(QIcon(str(Path(__file__).parent / "icon.png")))
+        app.setWindowIcon(QIcon(str(HERE / "icon.png")))
     w = Window()
     w.show()
     if len(sys.argv) > 1:

@@ -26,6 +26,8 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           .venv\Scripts\python tests\screenshots.py screenshots
           if ($LASTEXITCODE) { exit 1 }
+          .venv\Scripts\python tests\screenshots.py screenshots\dark dark
+          if ($LASTEXITCODE) { exit 1 }
       - name: Install with the real installer and test the installed app
         shell: pwsh
         run: |
