@@ -119,3 +119,7 @@ The tests make their own fake exam, so no student data is needed:
 
 `.gitignore` blocks PDFs, CSVs and spreadsheets so that student records aren't
 committed by accident. Please keep it that way.
+
+## License
+
+[MIT](LICENSE). You may use, change and share this, as long as you keep the copyright notice.
