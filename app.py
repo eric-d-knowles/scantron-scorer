@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Scantron Scorer: desktop interface."""
-import sys
+import os, re, sys
 from pathlib import Path
 import cv2
 from PySide6.QtCore import QEvent, QRectF, QSettings, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import (QAction, QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap)
+from PySide6.QtGui import (QAction, QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
@@ -15,6 +15,7 @@ import reader as R
 from exam import EVERYONE, Exam, ExamError, digits, page_image
 
 APP = "Scantron Scorer"
+ENTER = "Return" if sys.platform == "darwin" else "Enter"
 LIGHT = dict(card="#ffffff", page="#f9f9f9", ink="#191919", soft="#666666", grid="#e7e7e7", axis="#c2c2c2",
              blue="#257de0", muted="#c2c2c2", good="#006c10", bad="#b3261e", border="#e0e0e0")
 DARK = dict(card="#191919", page="#0b0b0b", ink="#efefef", soft="#9c9c9c", grid="#303030", axis="#474747",
@@ -747,7 +748,7 @@ class ReviewTab(QSplitter):
                 b.style().unpolish(b)
                 b.style().polish(b)
             self.keep.setText(f"Keep {answer_text(s.letters[i.kind])}")
-            self.hint.setText("Keyboard: Return keeps the reading, A–E changes it, Space means blank, ↑ ↓ move.")
+            self.hint.setText(f"Keyboard: {ENTER} keeps the reading, A–E changes it, Space means blank, ↑ ↓ move.")
         else:
             self.keep.setText({"id": "Leave as it is", "page": "Enter it by hand", "extra": "That's fine"}[i.kind])
             self.hint.setText({"id": "Students whose ID is not settled are left out of the Brightspace file.",
@@ -914,7 +915,7 @@ class BrightspaceDialog(QDialog):
         v.addWidget(self.info)
         self.preview = QLabel()
         self.preview.setTextFormat(Qt.PlainText)
-        self.preview.setStyleSheet("font-family: Menlo, monospace; font-size: 12px")
+        self.preview.setStyleSheet("font-family: Menlo, Consolas, monospace; font-size: 12px")
         v.addWidget(card(self.preview))
         tip = ("IDs are written exactly as they appear in your class list." if e.roster else
                "Tip: with a class list (a gradebook exported from Brightspace), IDs are checked and written exactly as Brightspace expects.")
@@ -1250,7 +1251,7 @@ class Window(QMainWindow):
 
     # exports ---------------------------------------------------------------
     def ask_save(self, name, kind):
-        name = name.replace("/", "-").replace(":", "-")
+        name = re.sub(r'[\\/:*?"<>|]', "-", name)
         f, _ = QFileDialog.getSaveFileName(self, "Save", str(Path(self.folder()) / name), kind)
         return f
 
@@ -1274,10 +1275,17 @@ class Window(QMainWindow):
 def main():
     if "--check" in sys.argv:           # read PDFs without a window and print totals
         e = Exam(sys.argv[sys.argv.index("--check") + 1:], use_saved=False)
-        print(e.key_sheet.where, {k: v for k, v in e.summary().items() if k != "counts"}, len(e.issues), "to review")
+        s = e.summary()
+        line = f"{e.key_sheet.where}: {s['n']} students, {s['k']} questions, mean {s['mean']:.4f}, {len(e.issues)} to review"
+        if os.environ.get("CHECK_OUT"):  # a windowed program has no console on Windows
+            Path(os.environ["CHECK_OUT"]).write_text(line, encoding="utf-8")
+        else:
+            print(line)
         return
     app = QApplication(sys.argv)
     app.setApplicationName(APP)
+    if sys.platform == "win32":         # macOS takes the icon from the app bundle
+        app.setWindowIcon(QIcon(str(Path(__file__).parent / "icon.png")))
     w = Window()
     w.show()
     if len(sys.argv) > 1:

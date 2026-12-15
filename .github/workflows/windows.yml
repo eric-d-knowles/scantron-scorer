@@ -1,0 +1,58 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Build app and installer
+        shell: pwsh
+        run: ./windows/build.ps1
+      - name: Test the code
+        shell: pwsh
+        run: |
+          .venv\Scripts\python tests\test_demo.py
+          if ($LASTEXITCODE) { exit 1 }
+          .venv\Scripts\python tests\test_app.py
+          if ($LASTEXITCODE) { exit 1 }
+          .venv\Scripts\python tests\screenshots.py screenshots
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Install with the real installer and test the installed app
+        shell: pwsh
+        run: |
+          .venv\Scripts\python tests\make_demo.py demo
+          $p = Start-Process dist\ScantronScorer-Setup.exe "/VERYSILENT /SUPPRESSMSGBOXES /CURRENTUSER" -PassThru -Wait
+          if ($p.ExitCode) { throw "Installer failed: $($p.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\Scantron Scorer\Scantron Scorer.exe"
+          $env:CHECK_OUT = "$PWD\check.txt"
+          $p = Start-Process $exe "--check demo" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "The installed app did not finish" }
+          $line = Get-Content check.txt
+          Write-Host $line
+          if ($line -notlike "*60 students, 30 questions*") { throw "Unexpected result" }
+          $p = Start-Process $exe -PassThru
+          Start-Sleep 10
+          $p.Refresh()
+          if ($p.HasExited) { throw "The window closed by itself" }
+          Write-Host "Window title: $($p.MainWindowTitle)"
+          if ($p.MainWindowTitle -ne "Scantron Scorer") { throw "The main window did not open" }
+          Stop-Process -Id $p.Id
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ScantronScorer-Windows
+          path: dist/ScantronScorer-Setup.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots
+          path: screenshots

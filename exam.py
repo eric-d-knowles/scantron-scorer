@@ -1,5 +1,5 @@
 """Exam model: reading, corrections, scoring, statistics and exports (no GUI code)."""
-import collections, copy, csv, difflib, hashlib, io, json, os, re
+import collections, copy, csv, difflib, hashlib, io, json, os, re, sys
 from functools import lru_cache
 from pathlib import Path
 import cv2
@@ -7,7 +7,10 @@ import numpy as np
 import pypdfium2 as pdfium
 import reader as R
 
-STATE_DIR = Path.home() / "Library/Application Support/Scantron Scorer"
+if sys.platform == "win32":
+    STATE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Scantron Scorer Data"
+else:
+    STATE_DIR = Path.home() / "Library/Application Support/Scantron Scorer"
 EVERYONE = "*"                      # key entry meaning "everyone gets credit"
 
 
@@ -99,7 +102,9 @@ class Exam:
         for p in self.files:
             try:
                 h.update(p.read_bytes())
-                docs.append(len(pdfium.PdfDocument(str(p))))
+                doc = pdfium.PdfDocument(str(p))
+                docs.append(len(doc))
+                doc.close()
             except (OSError, pdfium.PdfiumError) as e:
                 raise ExamError(f"Could not open {p.name}: {e}")
         self.state_file = STATE_DIR / f"{h.hexdigest()[:24]}.json" if use_saved else None

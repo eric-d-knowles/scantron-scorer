@@ -43,8 +43,11 @@ class Sheet:
 
 def pages(path):
     doc = pdfium.PdfDocument(path)
-    for i in range(len(doc)):
-        yield i + 1, doc[i].render(scale=DPI / 72, grayscale=True).to_numpy().squeeze().copy()
+    try:
+        for i in range(len(doc)):
+            yield i + 1, doc[i].render(scale=DPI / 72, grayscale=True).to_numpy().squeeze().copy()
+    finally:
+        doc.close()                              # Windows locks files that stay open
 
 
 def find_marks(img):
