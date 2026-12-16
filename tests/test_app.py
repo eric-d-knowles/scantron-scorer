@@ -109,6 +109,27 @@ b = A.BrightspaceDialog(w)
 assert "aren't in your Brightspace gradebook" in b.info.text() and "Username,Midterm" not in b.info.text()
 assert b.preview.text().startswith("Username,") and b.ok.isEnabled()
 net = next(s.person["netid"] for s in w.exam.active if s.person)
+box, who = w.students.id, next(s.person for s in w.exam.active if s.person)
+w.tabs.setCurrentWidget(w.students)
+app.processEvents()
+w.students.t.selectRow(0)
+app.processEvents()
+was, undo = w.students.st.id, len(w.exam.state["fix"])
+for part in (who["name"][:3], who["netid"][:-1], "Nobody Here"):      # part of a name or NetID never changes the ID
+    box.setText(part)
+    w.students.save_id()
+    assert w.students.st.id == was and len(w.exam.state["fix"]) == undo, part
+    assert w.statusBar().currentMessage() == A.NOT_AN_ID
+for whole in (who["netid"].upper(), who["name"], next(k for k, v in box.map.items() if v == who["id"]), "N" + who["id"], f" {who['id']} "):
+    box.setText(whole)
+    assert box.value() == who["id"], whole
+box.setText("")
+assert box.value() == ""
+box.setText("N12345678")
+w.students.save_id()
+assert w.students.st.id == "12345678"
+w.undo()
+assert w.students.st.id == was
 w.students.search.setText(net)
 assert sum(not w.students.t.isRowHidden(r) for r in range(w.students.t.rowCount())) == 1
 d.remove(A.GRADEBOOK)

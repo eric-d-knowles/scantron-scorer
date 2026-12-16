@@ -16,7 +16,7 @@ from classlist import ALBERT, GRADEBOOK
 from exam import EVERYONE, NO_VERSION, Exam, ExamError, digits, page_image
 
 APP = "Scantron Scorer"
-VERSION = "1.2.0"                     # a release tag must match this
+VERSION = "1.2.1"                     # a release tag must match this
 HERE = Path(__file__).parent
 DRAW_MARKS = sys.platform == "win32"
 ENTER = "Return" if sys.platform == "darwin" else "Enter"
@@ -467,14 +467,19 @@ class QuestionsTab(QSplitter):
         self.win.change(lambda: e.set_accept(q, k, version))
 
 
+NOT_AN_ID = "Nothing was saved. Type the whole ID, or type part of a name and choose the student from the list."
+
+
 class IdEdit(QLineEdit):
     """ID field that also finds class-list students by name."""
     def __init__(self):
         super().__init__()
         self.setPlaceholderText("Type the ID, or a name or NetID from the class list")
         self.setMinimumWidth(300)
+        self.people, self.map = [], {}
 
     def set_people(self, people):
+        self.people = people
         self.map = {f"{p['name']}  ({', '.join(x for x in (p['id'], p['netid']) if x)})": p["id"] for p in people}
         c = QCompleter(sorted(self.map), self)
         c.setCaseSensitivity(Qt.CaseInsensitive)
@@ -482,7 +487,14 @@ class IdEdit(QLineEdit):
         self.setCompleter(c)
 
     def value(self):
-        return self.map.get(self.text(), digits(self.text()))
+        """The ID that was typed or chosen, "" if the box is empty, or None if the text isn't one person's ID."""
+        t = self.text().strip()
+        if t in self.map:
+            return self.map[t] or None
+        found = {p["id"] for p in self.people if t and t.casefold() in (p["netid"].casefold(), p["name"].casefold())}
+        if found:
+            return found.pop() or None if len(found) == 1 else None
+        return digits(t) if not t or re.fullmatch(r"#?[A-Za-z]?[\d\s-]*\d", t) else None
 
 
 class StudentsTab(QSplitter):
@@ -657,8 +669,11 @@ class StudentsTab(QSplitter):
             self.win.change(lambda: self.win.exam.set_answer(self.st, q, " ABCDE"[i].strip()))
 
     def save_id(self):
-        if self.st:
-            self.win.change(lambda: self.win.exam.set_id(self.st, self.id.value()))
+        v = self.id.value()
+        if v is None:
+            self.win.statusBar().showMessage(NOT_AN_ID, 8000)
+        elif self.st:
+            self.win.change(lambda: self.win.exam.set_id(self.st, v))
 
     def showEvent(self, e):
         super().showEvent(e)
@@ -867,6 +882,8 @@ class ReviewTab(QSplitter):
             self.act(lambda: self.win.exam.set_id(self.issue.student, v))
             if any(i.token == before for i in self.win.exam.issues):
                 self.win.statusBar().showMessage("That is the same ID, and it still needs attention.", 5000)
+        else:
+            self.win.statusBar().showMessage(NOT_AN_ID, 8000)
 
     def confirm(self):
         if self.issue.kind == "page":
