@@ -7,13 +7,13 @@ from PySide6.QtCore import QEvent, QRectF, QSettings, QSize, Qt, QThread, QTimer
 from PySide6.QtGui import (QAction, QColor, QFont, QIcon, QImage, QKeySequence, QPainter, QPainterPath, QPalette, QPen, QPixmap)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QCompleter, QDialog, QDialogButtonBox, QDoubleSpinBox,
-    QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget,
+    QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget,
     QListWidgetItem, QMainWindow, QMenu, QMessageBox, QProgressBar, QPushButton, QRadioButton, QScrollArea,
     QSizePolicy, QSpinBox, QSplitter, QStackedWidget, QStyle, QStyledItemDelegate, QTableWidget, QTableWidgetItem,
     QTabWidget, QToolTip, QVBoxLayout, QWidget)
 import reader as R
 from classlist import ALBERT, GRADEBOOK
-from exam import EVERYONE, Exam, ExamError, digits, page_image
+from exam import EVERYONE, NO_VERSION, Exam, ExamError, digits, page_image
 
 APP = "Scantron Scorer"
 VERSION = "1.1.0"                     # a release tag must match this
@@ -81,7 +81,7 @@ def answer_text(l):
 
 
 def key_text(k):
-    return "Any" if k == EVERYONE else " or ".join(k)
+    return "Any" if k == EVERYONE else " or ".join(k) or "?"
 
 
 # ---------------------------------------------------------------- charts
@@ -304,7 +304,7 @@ class SummaryTab(QScrollArea):
         bottom.addWidget(card(holder, title="Questions worth a look"), 1)
         self.keyline = text("", wrap=True)
         change = QPushButton("Change key…")
-        change.clicked.connect(win.choose_key)
+        change.clicked.connect(lambda: win.choose_key())
         self.roster = text("", wrap=True)
         c = card(self.keyline, self.roster, title="Answer key and class list")
         c.layout().addStretch()
@@ -318,30 +318,40 @@ class SummaryTab(QScrollArea):
         show = lambda n, a, b="": (self.tiles[n][0].setText(a), self.tiles[n][1].setText(b))
         if s:
             out = len(e.students) - len(e.active)
-            show("Students", str(s["n"]), f"{out} sheet{'s' * (out != 1)} left out" if out else "All sheets scored")
+            show("Students", str(s["n"]), f"{out} sheet{'s' * (out != 1)} not scored" if out else "All sheets scored")
             show("Mean", f"{s['mean']:.1f}", f"{pct(s['mean'] / s['k'])} of {s['k']} points")
             show("Median", f"{s['median']:g}", pct(s["median"] / s["k"]))
             show("Range", f"{s['low']}–{s['high']}", f"{s['counts'][s['k']]} perfect")
             show("Standard deviation", "–" if s["sd"] is None else f"{s['sd']:.2f}", "points")
-            show("Reliability (KR-20)", "–" if s["kr20"] is None else f"{s['kr20']:.2f}", "hover for meaning")
+            show("Reliability (KR-20)", "–" if s["kr20"] is None else f"{s['kr20']:.2f}", "average of versions" if e.several else "hover for meaning")
         self.chart.set(s)
         while self.look.count():
             w = self.look.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        items = e.items() if s else []
+        items = [d for k in e.keys if e.group(k) for d in e.items(k.version)]
         flagged = [d for d in items if d["note"] and d["key"] != EVERYONE]
         shown = flagged[:5] or sorted(items, key=lambda d: d["p"])[:3]
         if not flagged:
             self.look.addWidget(text("No problems found. The hardest questions were:", soft=True))
         for d in shown:
-            b = QPushButton(f"Question {d['q'] + 1}:  {pct(d['p'])} correct" + (f".  {d['note']}" if d["note"] else ""))
+            b = QPushButton(f"{'Version ' + d['version'] + ', question' if d['version'] else 'Question'} {d['q'] + 1}:  {pct(d['p'])} correct" + (f".  {d['note']}" if d["note"] else ""))
             b.setProperty("link", True)
             b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(lambda _=0, q=d["q"]: self.win.show_question(q))
+            b.clicked.connect(lambda _=0, d=d: self.win.show_question(d["q"], d["version"]))
             self.look.addWidget(b)
         self.look.addStretch()
-        self.keyline.setText(f"Key: {e.key_sheet.where} ({e.nq} questions)")
+        if e.several:
+            lines = [f"{e.nq} questions"]
+            for k, v in zip(e.keys, s["versions"] if s else [{"n": 0}] * len(e.keys)):
+                lines.append(f"Version {k.version}: {v['n']} student{'s' * (v['n'] != 1)}" + (f", mean {v['mean']:.1f}" if v["n"] else "") +
+                             f" (key on {k.sheet.where})")
+            self.keyline.setText("\n".join(lines))
+        else:
+            other = sum(st.sheet.version not in ("", e.key_sheet.version or "A") for st in e.active)
+            self.keyline.setText(f"Key: {e.key_sheet.where} ({e.nq} questions)" + (
+                f"\n{other} student{'s' * (other != 1)} marked a different test version from the key. If there were several versions, add their keys."
+                if other else ""))
         if e.roster:
             absent = e.absent()
             self.roster.setText(f"Class list: {len(e.roster)} students, {len(absent)} with no form")
@@ -369,7 +379,15 @@ class QuestionsTab(QSplitter):
             h.resizeSection(c, w)
         h.setStretchLastSection(True)
         self.t.itemSelectionChanged.connect(self.detail)
-        self.addWidget(self.t)
+        self.version = QComboBox()
+        self.version.setAccessibleName("Test version")
+        self.version.activated.connect(lambda _: self.refresh())
+        top = QWidget()
+        v = QVBoxLayout(top)
+        v.setContentsMargins(0, 10, 0, 0)
+        v.addWidget(self.version, 0, Qt.AlignLeft)
+        v.addWidget(self.t)
+        self.addWidget(top)
         self.title = text("", 14, True)
         self.chart = ChoiceChart()
         self.boxes = {l: QCheckBox(l) for l in R.LETTERS}
@@ -392,8 +410,13 @@ class QuestionsTab(QSplitter):
         return self.t.item(r, 0).data(Qt.UserRole) if r >= 0 and self.t.item(r, 0) else 0
 
     def refresh(self):
-        q = self.current()
-        self.items = self.win.exam.items() if self.win.exam.active else []
+        q, e, version = self.current(), self.win.exam, self.version.currentData()
+        self.version.clear()
+        for k in e.keys:
+            self.version.addItem(f"Version {k.version} ({len(e.group(k))} students)", k.version)
+        self.version.setCurrentIndex(max(0, self.version.findData(version)))
+        self.version.setVisible(e.several)
+        self.items = e.items(self.version.currentData()) if e.active else []
         t = self.t
         t.blockSignals(True)
         t.setSortingEnabled(False)
@@ -426,7 +449,7 @@ class QuestionsTab(QSplitter):
         if not self.items:
             return
         d = self.items[self.current()]
-        self.title.setText(f"Question {d['q'] + 1}: {pct(d['p'])} correct")
+        self.title.setText(f"{'Version ' + d['version'] + ', question' if d['version'] else 'Question'} {d['q'] + 1}: {pct(d['p'])} correct")
         self.chart.set(d)
         for l, b in self.boxes.items():
             b.setChecked(l in d["key"])
@@ -434,15 +457,14 @@ class QuestionsTab(QSplitter):
         self.any.setChecked(d["key"] == EVERYONE)
 
     def accept(self):
-        q = self.current()
-        e = self.win.exam
+        q, e, version = self.current(), self.win.exam, self.version.currentData()
         if self.any.isChecked():
             k = EVERYONE
         else:
-            k = "".join(l for l, b in self.boxes.items() if b.isChecked()) or e.key_sheet.letters[q]
+            k = "".join(l for l, b in self.boxes.items() if b.isChecked()) or e.key(version).accept[q].strip(EVERYONE) or e.key(version).sheet.letters[q]
         if not k:
             k = EVERYONE
-        self.win.change(lambda: e.set_accept(q, k))
+        self.win.change(lambda: e.set_accept(q, k, version))
 
 
 class IdEdit(QLineEdit):
@@ -498,8 +520,12 @@ class StudentsTab(QSplitter):
         b.clicked.connect(self.save_id)
         self.out = QCheckBox("Leave this sheet out")
         self.out.clicked.connect(lambda on: self.win.change(lambda: self.win.exam.set_excluded(self.st, on)))
+        self.version = QComboBox()
+        self.version.setAccessibleName("Test version")
+        self.version.activated.connect(lambda _: self.win.change(lambda: self.win.exam.set_version(self.st, self.version.currentData())))
         row.addWidget(self.id, 1)
         row.addWidget(b)
+        row.addWidget(self.version)
         row.addWidget(self.out)
         v.addLayout(row)
         self.form = QLabel(alignment=Qt.AlignTop | Qt.AlignHCenter)
@@ -532,7 +558,7 @@ class StudentsTab(QSplitter):
         keep = self.st.sheet.key if self.st else None
         todo = {}
         for i in e.issues:
-            todo.setdefault(i.student.sheet.key, []).append(i.label if i.kind != "id" else i.why)
+            todo.setdefault(i.student.sheet.key, []).append(i.label if i.kind not in ("id", "spare") else i.why if i.kind == "id" else "Extra key")
         self.id.set_people(e.roster)
         t = self.t
         t.blockSignals(True)
@@ -541,8 +567,8 @@ class StudentsTab(QSplitter):
         for r, s in enumerate(e.students):
             t.setItem(r, 0, cell(s.person["name"] if s.person else "", data=s.sheet.key))
             t.setItem(r, 1, cell(s.id, data=s.person["netid"] if s.person else ""))
-            t.setItem(r, 2, cell("–" if s.excluded else s.score, Qt.AlignCenter))
-            t.setItem(r, 3, cell("–" if s.excluded else 100.0 * s.score / e.nq, Qt.AlignCenter))
+            t.setItem(r, 2, cell("–" if s.excluded or not s.key else s.score, Qt.AlignCenter))
+            t.setItem(r, 3, cell("–" if s.excluded or not s.key else 100.0 * s.score / e.nq, Qt.AlignCenter))
             t.setItem(r, 4, cell("Left out" if s.excluded else ", ".join(todo.get(s.sheet.key, []))))
             t.setItem(r, 5, cell(s.sheet.file))
             t.setItem(r, 6, cell(s.sheet.page, Qt.AlignCenter))
@@ -551,7 +577,7 @@ class StudentsTab(QSplitter):
         if e.roster and t.isColumnHidden(0):
             t.sortByColumn(0, Qt.AscendingOrder)
         t.setColumnHidden(0, not e.roster)
-        t.setColumnHidden(5, len(e.files) == 1)
+        t.setColumnHidden(5, len(e.sources) == 1)
         self.select(keep)
         self.filter()
 
@@ -578,14 +604,23 @@ class StudentsTab(QSplitter):
         key = self.t.item(r, 0).data(Qt.UserRole)
         st = self.st = next(s for s in e.students if s.sheet.key == key)
         self.title.setText((st.person["name"] if st.person else st.id or "No ID") +
-                           ("  ·  left out" if st.excluded else f"  ·  {st.score} of {e.nq}  ({pct(st.score / e.nq)})"))
+                           ("  ·  left out" if st.excluded else "  ·  not scored" if not st.key else f"  ·  {st.score} of {e.nq}  ({pct(st.score / e.nq)})"))
         self.sub.setText(st.sheet.where + (f".  {w}" if (w := e.id_problem(st)) and not st.excluded else ""))
         self.id.setText(st.id)
         self.out.setChecked(st.excluded)
+        self.version.clear()
+        if not st.key:
+            self.version.addItem("Choose version", "")
+        for k in e.keys:
+            self.version.addItem(f"Version {k.version}", k.version)
+        self.version.setCurrentIndex(max(0, self.version.findData(st.version if st.key else "")))
+        self.version.setVisible(e.several)
         self.loading = True
         if len(self.combos) != e.nq:
             while self.grid.count():
-                self.grid.takeAt(0).widget().deleteLater()
+                old = self.grid.takeAt(0).widget()
+                old.hide()
+                old.deleteLater()
             self.combos = []
             for q in range(e.nq):
                 c = QComboBox()
@@ -602,19 +637,19 @@ class StudentsTab(QSplitter):
         for q, (c, mark) in enumerate(self.combos):
             c.setCurrentIndex(" ABCDE".index(st.letters[q] or " "))
             good = st.correct[q]
-            mark.setText("✓" if good else f"✗ {key_text(e.accept[q])}")
+            mark.setText("" if not st.key else "✓" if good else f"✗ {key_text(st.key.accept[q])}")
             mark.setStyleSheet(f"color:{t['good' if good else 'bad']}; font-weight:600")
         self.loading = False
         img = cv2.cvtColor(page_image(st.sheet.path, st.sheet.page), cv2.COLOR_GRAY2BGR)
-        if not st.sheet.error:
-            for q, l in enumerate(st.letters):
-                m, b = R.question_row(q)
-                at = lambda x: (int(40 + R.COLS[b][R.LETTERS.index(x)]), int(40 + m * R.PITCH))
+        if form := st.sheet.form if not st.sheet.error else None:
+            for q, l in enumerate(st.letters[:form.nq]):
+                def ring(letter, color, width):
+                    cv2.ellipse(img, form.at(*form.spot(q, letter)), (19, 14), 0, 0, 360, color, width, cv2.LINE_AA)
                 if l:
-                    cv2.ellipse(img, at(l), (19, 14), 0, 0, 360, (23, 138, 0) if st.correct[q] else (40, 40, 210), 3, cv2.LINE_AA)
-                if not st.correct[q]:
-                    for k in e.accept[q]:
-                        cv2.ellipse(img, at(k), (19, 14), 0, 0, 360, (224, 125, 37), 2, cv2.LINE_AA)
+                    ring(l, (150, 150, 150) if not st.key else (23, 138, 0) if st.correct[q] else (40, 40, 210), 3)
+                if st.key and not st.correct[q]:
+                    for k in st.key.accept[q]:
+                        ring(k, (224, 125, 37), 2)
         self.form.setPixmap(scaled(pixmap(img), min(760, self.area.viewport().width() - 4)))
 
     def set_answer(self, q, i):
@@ -633,7 +668,7 @@ class StudentsTab(QSplitter):
 class ReviewTab(QSplitter):
     def __init__(self, win):
         super().__init__(Qt.Horizontal)
-        self.win, self.row, self.issue = win, 0, None
+        self.win, self.row, self.issue, self.options = win, 0, None, []
         self.list = QListWidget()
         self.list.currentRowChanged.connect(self.show_issue)
         self.addWidget(self.list)
@@ -684,8 +719,8 @@ class ReviewTab(QSplitter):
         self.keep = QPushButton()
         self.keep.clicked.connect(self.confirm)
         self.keep.setFocusPolicy(Qt.NoFocus)
-        self.leave = QPushButton("Leave this sheet out")
-        self.leave.clicked.connect(lambda: self.act(lambda: self.win.exam.set_excluded(self.issue.student, True)))
+        self.leave = QPushButton()
+        self.leave.clicked.connect(lambda: self.act(lambda: self.win.exam.set_excluded(self.issue.student, self.issue.kind != "spare")))
         self.open = QPushButton("See the whole sheet")
         self.open.clicked.connect(lambda: self.win.show_student(self.issue.student.sheet.key))
         for b in (self.keep, self.leave, self.open):
@@ -711,7 +746,7 @@ class ReviewTab(QSplitter):
         for i in e.issues:
             s = i.student
             who = s.person["name"] if s.person else s.id or "No ID"
-            it = QListWidgetItem(f"{i.label}:  {i.why}\n{who}, page {s.sheet.page}")
+            it = QListWidgetItem(f"{i.label}:  {i.why}\n" + (s.sheet.where if i.kind in ("key", "spare") else f"{who}, page {s.sheet.page}"))
             it.setSizeHint(QSize(100, 48))
             self.list.addItem(it)
         self.list.blockSignals(False)
@@ -729,39 +764,69 @@ class ReviewTab(QSplitter):
             return
         self.row, i = r, e.issues[r]
         self.issue, s = i, i.student
-        isq = isinstance(i.kind, int)
+        q = i.kind if isinstance(i.kind, int) else i.q            # the question, if it is about one
+        now = None                                                # what Return keeps
+        self.options = list(self.buttons) if q is not None else []
+        why = i.why
+        if i.kind == "key":
+            now = i.key.accept[q]
+            self.options.remove("")
+            why += f".  Read as {answer_text(now)}. This affects every student{' with version ' + i.key.version if i.key.version else ''}."
+        elif q is not None:
+            now = s.letters[q]
+            why += f".  Read as {answer_text(now)}" + (f"; the key is {key_text(s.key.accept[q])}." if s.key else ".")
+        elif i.kind == "version":
+            self.options = [k.version for k in e.keys]
+            now = max(s.fits, key=s.fits.get)
+            why += ".  " + ", ".join(f"{n} of {e.nq} right with version {v}" for v, n in s.fits.items()) + "."
         self.title.setText(i.label)
-        self.why.setText(i.why + (f".  Read as {answer_text(s.letters[i.kind])}; the key is {key_text(e.accept[i.kind])}." if isq else ""))
+        self.why.setText(why)
         self.where.setText(s.sheet.where)
-        img = page_image(s.sheet.path, s.sheet.page)
+        img, form = page_image(s.sheet.path, s.sheet.page), s.sheet.form
         self.pic2.hide()
-        if isq:
-            m, b = R.question_row(i.kind)
-            y, x = int(40 + m * R.PITCH), 80 if b == 0 else 345
-            self.pic.setPixmap(scaled(pixmap(img[max(0, y - 72):y + 73, x:x + 225]), 560))
+        if q is not None and form and q < form.nq:
+            x, y = form.at(*form.spot(q, "A"))
+            self.pic.setPixmap(scaled(pixmap(img[max(0, y - 72):y + 73, max(0, x - 65):x + 160]), 560))
+        elif i.kind == "version":
+            x, y = form.at(form.version_row, form.blocks[0][0])
+            self.pic.setPixmap(scaled(pixmap(img[max(0, y - 52):y + 33, x - 40:x + 150]), 420))
         elif i.kind == "id":
             self.pic.setPixmap(scaled(pixmap(s.sheet.name_img), 520) if s.sheet.name_img is not None else QPixmap())
             if not s.sheet.error:
-                self.pic2.setPixmap(scaled(pixmap(img[1100:1412, 600:995]), 330))
+                self.pic2.setPixmap(scaled(pixmap(R.part(img, form.id_box)), 330))
                 self.pic2.show()
         else:
             self.pic.setPixmap(scaled(pixmap(img[:1450]), 420))
-        self.choices.setVisible(isq)
+        self.choices.setVisible(bool(self.options))
         self.idrow.setVisible(i.kind == "id")
-        self.leave.setVisible(not isq)
-        self.keep.setVisible(True)
-        if isq:
+        self.leave.setVisible(q is None)
+        self.leave.setText("Score it as a student" if i.kind == "spare" else "Leave this sheet out")
+        self.open.setVisible(i.kind != "key")
+        self.keep.setVisible(i.kind != "key" or bool(now))
+        if self.options:
             for l, b in self.buttons.items():
-                b.setProperty("primary", l == s.letters[i.kind])
+                b.setVisible(l in self.options)
+                b.setProperty("primary", l == now)
                 b.style().unpolish(b)
                 b.style().polish(b)
-            self.keep.setText(f"Keep {answer_text(s.letters[i.kind])}")
+        if i.kind == "version":
+            self.keep.setText(f"Use version {now} (best fit)")
+            self.hint.setText(f"Keyboard: {ENTER} uses the best fit, {', '.join(self.options)} chooses a version, ↑ ↓ move.")
+        elif i.kind == "key":
+            self.keep.setText(f"Keep {now}")
+            self.hint.setText((f"Keyboard: {ENTER} keeps the reading, A–E changes it, ↑ ↓ move." if now else "Keyboard: A–E chooses the right answer, ↑ ↓ move.") +
+                              " To accept several answers, use the Questions tab.")
+        elif q is not None:
+            self.keep.setText(f"Keep {answer_text(now)}")
             self.hint.setText(f"Keyboard: {ENTER} keeps the reading, A–E changes it, Space means blank, ↑ ↓ move.")
         else:
-            self.keep.setText({"id": "Leave as it is", "page": "Enter it by hand", "extra": "That's fine"}[i.kind])
+            self.keep.setText({"id": "Leave as it is", "page": "Enter it by hand", "extra": "That's fine", "short": "That's fine",
+                               "spare": "Right, don't score it"}[i.kind])
             self.hint.setText({"id": "Students whose ID is not settled are left out of the Brightspace file.",
                                "page": "Entering by hand opens the sheet with every answer blank.",
-                               "extra": "Those marks don't affect the score."}[i.kind])
+                               "extra": "Those marks don't affect the score.",
+                               "short": "The questions that aren't on the form count as blank.",
+                               "spare": "If this is the key for another test version, use Change key on the Summary tab."}[i.kind])
         if i.kind == "id":
             self.id.setText(s.id)
             self.id.selectAll()
@@ -785,7 +850,15 @@ class ReviewTab(QSplitter):
             self.win.change(f)
 
     def choose(self, letter):
-        self.act(lambda: self.win.exam.set_answer(self.issue.student, self.issue.kind, letter))
+        e, i = self.win.exam, self.issue
+        if letter not in self.options:
+            return
+        if i.kind == "key":
+            self.act(lambda: e.set_accept(i.q, letter, i.key.version))
+        elif i.kind == "version":
+            self.act(lambda: e.set_version(i.student, letter))
+        else:
+            self.act(lambda: e.set_answer(i.student, i.kind, letter))
 
     def save_id(self):
         v = self.id.value()
@@ -800,11 +873,13 @@ class ReviewTab(QSplitter):
             st = self.issue.student
             self.win.change(lambda: self.win.exam.set_excluded(st, False))
             self.win.show_student(st.sheet.key)
-        else:
+        elif self.issue.kind == "version":
+            self.choose(max(self.issue.student.fits, key=self.issue.student.fits.get))
+        elif self.issue.kind != "key" or self.issue.key.accept[self.issue.q]:
             self.act(lambda: self.win.exam.confirm(self.issue))
 
     def eventFilter(self, obj, ev):
-        if ev.type() == QEvent.KeyPress and self.issue and isinstance(self.issue.kind, int) and not ev.modifiers() & (Qt.ControlModifier | Qt.MetaModifier):
+        if ev.type() == QEvent.KeyPress and self.issue and self.options and not ev.modifiers() & (Qt.ControlModifier | Qt.MetaModifier):
             k = ev.text().upper()
             if k and k in R.LETTERS:
                 self.choose(k)
@@ -827,27 +902,45 @@ class ReviewTab(QSplitter):
 
 # ---------------------------------------------------------------- dialogs
 class KeyDialog(QDialog):
-    def __init__(self, win):
+    """Choose the answer key, or one key for each test version."""
+    def __init__(self, win, why=None):
         super().__init__(win)
         self.setWindowTitle("Choose the answer key")
-        self.resize(760, 640)
+        self.resize(760, 680)
         e = self.exam = win.exam
         v = QVBoxLayout(self)
         found = [s for s in e.sheets if s.count]
-        v.addWidget(text("Which page is the key?" if e.key_sheet else
+        v.addWidget(text(why or ("Which page is the key?" if e.key_sheet else
                          ("More than one sheet looks like a key. Which one should be used?" if len(found) > 1 else
-                          "No sheet has its Item Count filled in, so please point out the key."), 14, True, wrap=True))
+                          "No sheet has its Item Count filled in, so please point out the key.")), 14, True, wrap=True))
+        self.several = QCheckBox("There are several versions of this test, each with its own key")
+        v.addWidget(self.several)
         row = QHBoxLayout()
         self.list = QListWidget()
         self.sheets = found + [s for s in e.sheets if not s.count and not s.error]
-        for s in self.sheets:
-            self.list.addItem(("★ " if s.count else "") + s.where)
+        names = [("★ " if s.count else "") + s.where + (f" (marked {s.version})" if s.version and s.count else "") for s in self.sheets]
+        self.list.addItems(names)
+        self.picks = {}
+        rows = QWidget()
+        f = QFormLayout(rows)
+        f.setFieldGrowthPolicy(QFormLayout.ExpandingFieldsGrow)
+        for l in R.VERSIONS:
+            c = self.picks[l] = QComboBox()
+            c.addItems(["No such version", *names])
+            c.activated.connect(lambda i: self.show_page(i - 1))
+            c.currentIndexChanged.connect(lambda _: self.check())
+            f.addRow(f"Version {l}:", c)
+        f.addRow(text("Students show their version in the KEY ID box at the top of the form. Every version needs the same number of questions.",
+                      11, soft=True, wrap=True))
+        self.sides = QStackedWidget()
+        self.sides.addWidget(self.list)
+        self.sides.addWidget(rows)
         self.pic = QLabel(alignment=Qt.AlignCenter)
-        row.addWidget(self.list, 1)
+        row.addWidget(self.sides, 1)
         row.addWidget(self.pic, 1)
         v.addLayout(row, 1)
         self.n = QSpinBox()
-        self.n.setRange(1, 50)
+        self.n.setRange(1, max((s.form.nq for s in self.sheets), default=50))
         f = QFormLayout()
         f.addRow("Number of questions:", self.n)
         v.addLayout(f)
@@ -859,28 +952,77 @@ class KeyDialog(QDialog):
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         v.addWidget(bb)
+        self.prefill(found)
         self.list.currentRowChanged.connect(self.pick)
         self.n.valueChanged.connect(self.check)
+        self.several.toggled.connect(self.switch)
         if self.sheets:
             self.list.setCurrentRow(self.sheets.index(e.key_sheet) if e.key_sheet in self.sheets else 0)
-        else:
-            self.ok.setEnabled(False)
+            if e.several or len({s.version for s in found if s.version and not s.has_id}) > 1:
+                self.several.setChecked(True)
+            if e.nq:
+                self.n.setValue(e.nq)
+        self.check()
+
+    def prefill(self, found):
+        """Start from the keys in use, then the KEY ID marked on each other key."""
+        use = {k.version or k.sheet.version or "A": k.sheet for k in self.exam.keys}
+        for s in found:
+            if s.version and not s.has_id:
+                use.setdefault(s.version, s)
+        for l, s in use.items():
+            if s in self.sheets:
+                self.picks[l].setCurrentIndex(self.sheets.index(s) + 1)
+
+    def switch(self, on):
+        self.sides.setCurrentIndex(int(on))
+        self.ok.setText("Use these keys" if on else "Use this key")
+        if on and (keys := self.chosen()):
+            self.show_page(self.sheets.index(keys[0][1]))
+        elif not on:
+            self.show_page(self.list.currentRow())
+        self.check()
+
+    def chosen(self):
+        if self.several.isChecked():
+            return [(l, self.sheets[c.currentIndex() - 1]) for l, c in self.picks.items() if c.currentIndex() > 0]
+        r = self.list.currentRow()
+        return [("", self.sheets[r])] if 0 <= r < len(self.sheets) else []
+
+    def show_page(self, r):
+        if 0 <= r < len(self.sheets):
+            s = self.sheets[r]
+            img = page_image(s.path, s.page)
+            self.pic.setPixmap(scaled(pixmap(img[:int(img.shape[1] * 1.35)]), 330))
 
     def pick(self, r):
         s = self.sheets[r]
-        self.pic.setPixmap(scaled(pixmap(page_image(s.path, s.page)[:1450]), 330))
-        self.n.setValue(s.count or max([q + 1 for q in range(50) if s.letters[q]], default=1))
+        self.show_page(r)
+        self.n.setValue(s.count or max([q + 1 for q, l in enumerate(s.letters) if l], default=1))
         self.check()
 
     def check(self):
-        s = self.sheets[self.list.currentRow()]
-        missing = [str(q + 1) for q in range(self.n.value()) if not s.letters[q]]
-        self.ok.setEnabled(not missing)
-        self.msg.setText(f"No clear answer on this page for question {', '.join(missing)}." if missing else
-                         "Answers: " + " ".join(s.letters[:self.n.value()]))
+        keys, n, msg = self.chosen(), self.n.value(), []
+        good = bool(keys)
+        if self.several.isChecked():
+            if len(keys) < 2:
+                good, msg = False, ["Choose a page for at least two versions."]
+            elif len({s.key for _, s in keys}) < len(keys):
+                good, msg = False, ["The same page is chosen for two versions."]
+        for l, s in keys:
+            name = f"Version {l}" if l else "Answers"
+            missing = [str(q + 1) for q in range(n) if not (s.letters[q:q + 1] or [""])[0]]
+            if n > s.form.nq or len(missing) > n / 2:
+                good = False
+                msg.append(f"{name}: this page doesn't have answers for {n} questions.")
+            else:
+                msg.append(f"{name}: " + " ".join(x or "?" for x in s.letters[:n]) +
+                           (f"\nNo clear answer for question {', '.join(missing)}. You can fill that in under Review." if missing else ""))
+        self.ok.setEnabled(good)
+        self.msg.setText("\n".join(msg))
 
     def result_(self):
-        return self.sheets[self.list.currentRow()].key, self.n.value()
+        return [(l, s.key) for l, s in self.chosen()], self.n.value()
 
 
 class ListsDialog(QDialog):
@@ -1034,6 +1176,10 @@ class BrightspaceDialog(QDialog):
             self.ok.setEnabled(False)
             return
         msg = f"{len(rows) - 1} grades will be exported."
+        unsure = sum(why == NO_VERSION for _, why in skipped)
+        skipped = [x for x in skipped if x[1] != NO_VERSION]
+        if unsure:
+            msg += f" {unsure} will be left out because the test version isn't settled; fix them in Review."
         gone = [s for s, why in skipped if s.person and not s.person[self.win.exam.brightspace_key()]]
         if n := len(skipped) - len(gone):
             msg += f" {n} will be left out because the ID isn't settled; fix them in Review."
@@ -1068,16 +1214,17 @@ class BrightspaceDialog(QDialog):
 class Loader(QThread):
     step, ready, failed = Signal(int, int), Signal(object), Signal(str)
 
-    def __init__(self, paths):
+    def __init__(self, work):
+        """work(progress) runs in the background; its result is sent to ready."""
         super().__init__()
-        self.paths, self.stop = paths, False
+        self.work, self.stop = work, False
 
     def run(self):
         def progress(a, b):
             self.step.emit(a, b)
             return not self.stop
         try:
-            self.ready.emit(Exam(self.paths, progress))
+            self.ready.emit(self.work(progress))
         except ExamError as x:
             self.failed.emit(str(x))
         except Exception as x:
@@ -1098,7 +1245,7 @@ class DropZone(QFrame):
         b.clicked.connect(win.choose_pdfs)
         v.addWidget(b, 0, Qt.AlignCenter)
         v.addSpacing(14)
-        v.addWidget(text(f"Works with Scantron form 95946. Everything stays on this computer. Version {VERSION}", 11, soft=True), 0, Qt.AlignCenter)
+        v.addWidget(text(f"Works with Scantron forms {' and '.join(R.FORMS)}. Everything stays on this computer. Version {VERSION}", 11, soft=True), 0, Qt.AlignCenter)
 
 
 class Window(QMainWindow):
@@ -1138,7 +1285,7 @@ class Window(QMainWindow):
         self.name.editingFinished.connect(self.rename)
         row.addWidget(self.name)
         row.addStretch()
-        for label, f in (("Open other PDFs…", self.choose_pdfs), ("Class lists…", self.choose_roster)):
+        for label, f in (("Open another exam…", self.choose_pdfs), ("Add PDFs…", self.choose_more), ("Class lists…", self.choose_roster)):
             b = QPushButton(label)
             b.clicked.connect(f)
             row.addWidget(b)
@@ -1170,7 +1317,8 @@ class Window(QMainWindow):
             return a
         m = self.menuBar().addMenu("File")
         add(m, "Open PDFs…", self.choose_pdfs, QKeySequence.Open)
-        self.only = [add(m, "Class Lists…", self.choose_roster), add(m, "Export for Brightspace…", self.export_brightspace, "Ctrl+E"),
+        self.only = [add(m, "Add PDFs to This Exam…", self.choose_more), add(m, "Remove a PDF from This Exam…", self.remove_pdf),
+                     add(m, "Class Lists…", self.choose_roster), add(m, "Export for Brightspace…", self.export_brightspace, "Ctrl+E"),
                      add(m, "Export to Excel…", self.export_excel, "Ctrl+Shift+E")]
         m = self.menuBar().addMenu("Edit")
         self.only.append(add(m, "Undo Correction", self.undo, QKeySequence.Undo))
@@ -1234,8 +1382,26 @@ class Window(QMainWindow):
         lists = [p for p in paths if p.lower().endswith((".csv", ".xls", ".xlsx"))]
         if lists and self.exam and len(lists) == len(paths):
             self.add_rosters(lists)
-        else:
-            self.load([p for p in paths if p not in lists])
+        elif pdfs := [p for p in paths if p not in lists]:
+            # wait until the drop is finished: a dialog opened during it would freeze the other program
+            QTimer.singleShot(0, lambda: self.dropped(pdfs))
+
+    def dropped(self, pdfs):
+        if not self.exam:
+            self.load(pdfs)
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(APP)
+        box.setText(f"Add these forms to “{self.exam.state['name']}”?")
+        box.setInformativeText("Adding keeps your corrections, class lists and answer key.")
+        more = box.addButton("Add to This Exam", QMessageBox.AcceptRole)
+        new = box.addButton("Open as Another Exam", QMessageBox.ActionRole)
+        box.addButton(QMessageBox.Cancel)
+        box.exec()
+        if box.clickedButton() is more:
+            self.add_pdfs(pdfs)
+        elif box.clickedButton() is new:
+            self.load(pdfs)
 
     def folder(self):
         return self.settings.value("folder", str(Path.home()))
@@ -1245,16 +1411,30 @@ class Window(QMainWindow):
         if files:
             self.load(files)
 
+    def choose_more(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Choose PDFs to add to this exam", self.folder(), "PDF files (*.pdf)")
+        if files:
+            self.add_pdfs(files)
+
     def load(self, paths):
+        self.start(paths, lambda progress: Exam(paths, progress), self.loaded)
+
+    def add_pdfs(self, paths):
+        exam = self.exam
+        self.start(paths, lambda progress: exam.read_more(paths, progress), self.added)
+
+    def start(self, paths, work, done):
         if not paths or (self.loader and self.loader.isRunning()):
             return
         self.settings.setValue("folder", str(Path(paths[0]).parent))
         self.bar.setRange(0, 0)
         self.status.setText("Opening…")
         self.stack.setCurrentIndex(1)
-        self.loader = Loader(paths)
+        for a in self.only:
+            a.setEnabled(False)                    # nothing may change the exam while it is being added to
+        self.loader = Loader(work)
         self.loader.step.connect(self.progress)
-        self.loader.ready.connect(self.loaded)
+        self.loader.ready.connect(done)
         self.loader.failed.connect(self.failed)
         self.loader.start()
 
@@ -1263,32 +1443,65 @@ class Window(QMainWindow):
         self.bar.setValue(a)
         self.status.setText(f"Reading form {a} of {b}")
 
-    def failed(self, msg):
+    def show_exam(self):
         self.stack.setCurrentIndex(2 if self.exam else 0)
+        for a in self.only:
+            a.setEnabled(bool(self.exam))
+
+    def failed(self, msg):
+        self.show_exam()
         if msg != "Cancelled.":
             QMessageBox.warning(self, APP, msg)
 
     def loaded(self, exam):
         old, self.exam = self.exam, exam
-        if not exam.key_sheet or not exam.nq or not all(exam.accept):
+        if not exam.keys:
             d = KeyDialog(self)
             if not d.exec():
                 self.exam = old
-                self.stack.setCurrentIndex(2 if old else 0)
+                self.show_exam()
                 return
-            exam.set_key(*d.result_())
+            exam.set_keys(*d.result_())
         self.students.st = None
         self.review.row = 0
+        self.statusBar().clearMessage()
         self.students.search.clear()
         self.name.setText(exam.state["name"])
-        for a in self.only:
-            a.setEnabled(True)
-        self.stack.setCurrentIndex(2)
+        self.show_exam()
         self.tabs.setCurrentIndex(0)
         self.refresh()
         self.tabs.setFocus()
-        if exam.roster_problem:
-            self.statusBar().showMessage(exam.roster_problem, 12000)
+        if said := " ".join(x for x in (exam.message, exam.roster_problem) if x):
+            self.statusBar().showMessage(said, 20000)
+
+    def added(self, found):
+        e, before = self.exam, len(self.exam.active)
+        self.show_exam()
+        try:
+            keys = e.attach(*found)
+        except OSError as x:
+            keys = []
+            QMessageBox.warning(self, APP, f"The forms were added, but this could not be saved to disk.\n\n{x}")
+        self.refresh()
+        if keys:
+            self.choose_key("The new PDFs include another answer key. Is it for another version of the test?")
+        n = len(e.active) - before
+        self.statusBar().showMessage(f"Added {', '.join(s.name for s in found[0])}: {n} more student{'s' * (n != 1)} scored.", 15000)
+
+    def remove_pdf(self):
+        e = self.exam
+        if len(e.sources) < 2:
+            QMessageBox.information(self, APP, "This exam has only one PDF.")
+            return
+        names = [s.name for s in e.sources]
+        name, ok = QInputDialog.getItem(self, "Remove a PDF", "Take this PDF out of the exam (the file itself isn't deleted):", names, len(names) - 1, False)
+        if ok:
+            try:
+                e.remove_pdf(e.sources[names.index(name)])
+            except (ExamError, OSError) as x:
+                QMessageBox.warning(self, APP, str(x))
+            self.students.st = None
+            self.refresh()
 
     # changes ---------------------------------------------------------------
     def refresh(self):
@@ -1315,10 +1528,12 @@ class Window(QMainWindow):
         elif self.exam:
             self.name.setText(self.exam.state["name"])
 
-    def choose_key(self):
-        d = KeyDialog(self)
-        if d.exec() and d.result_() != (self.exam.state["key"], self.exam.state["nq"]):
-            self.change(lambda: self.exam.set_key(*d.result_()))
+    def choose_key(self, why=None):
+        d = KeyDialog(self, why or None)
+        if d.exec():
+            keys, nq = d.result_()
+            if (keys, nq) != ([(k.version, k.sheet.key) for k in self.exam.keys], self.exam.nq):
+                self.change(lambda: self.exam.set_keys(keys, nq))
 
     def choose_roster(self):
         ListsDialog(self).exec()
@@ -1334,8 +1549,11 @@ class Window(QMainWindow):
         self.statusBar().showMessage("Now add the Albert roster, which has the N-numbers." if self.exam.need_albert else
                                      f"{hit} of {len(self.exam.active)} forms matched the class list.", 12000)
 
-    def show_question(self, q):
+    def show_question(self, q, version=""):
         self.tabs.setCurrentWidget(self.questions)
+        if self.questions.version.currentData() != version:
+            self.questions.version.setCurrentIndex(max(0, self.questions.version.findData(version)))
+            self.questions.refresh()
         self.questions.select(q)
 
     def show_student(self, key):
@@ -1362,7 +1580,7 @@ class Window(QMainWindow):
             try:
                 self.exam.write_excel(f)
                 self.statusBar().showMessage(f"Saved {f}", 15000)
-            except OSError as x:
+            except (OSError, ExamError) as x:
                 QMessageBox.warning(self, APP, f"The file could not be saved.\n\n{x}")
 
 

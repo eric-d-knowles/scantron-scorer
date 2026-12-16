@@ -1,7 +1,8 @@
-"""Reads Scantron form 95946 (50 questions, 10-digit ID) from scanned PDF pages.
+"""Reads Scantron forms 95946 (50 questions) and 106173 (100 questions) from scanned PDF pages.
 
 Every bubble row sits on a timing mark printed on the left edge, so each row is
-located from its own mark; the top marks give the page's horizontal direction.
+located from its own mark; the top marks give the page's horizontal direction
+and, because they are spaced differently on each form, tell the forms apart.
 """
 from dataclasses import dataclass, field
 import cv2
@@ -9,22 +10,62 @@ import numpy as np
 import pypdfium2 as pdfium
 
 DPI = 200
-PITCH = 25.06                                  # px between timing marks
 LETTERS = "ABCDE"
-TOP_X = np.array([67, 400, 499, 762], float)   # top marks, px right of left track
-COLS = {0: [103, 136, 169.5, 202.5, 236], 1: [369, 402, 436, 469, 502]}
-ID_X = [631 + 33.05 * i for i in range(10)]
-ID_ROW0 = 45
-COUNT_X = [630, 663]                           # "item count" tens / units (keys only)
-COUNT_ROW0 = 21
-# ink that the printed letters alone contribute (odd questions have fuller outlines)
-BLANK_ODD = np.array([.103, .125, .100, .118, .112])
-BLANK_EVEN = np.array([.086, .109, .087, .106, .098])
+VERSIONS = "ABCD"                              # choices in the KEY ID box
 MARK = 0.05                                    # ink above blank that counts as a mark
 FAINT = 0.13                                   # marks lighter than this are flagged
 STRAY = 0.07                                   # a second bubble this dark is flagged
-ID_BLANK = np.array([0.159, 0.118, 0.153, 0.153, 0.143, 0.156, 0.168, 0.131, 0.171, 0.168])
-N_MARKS = 56                                   # marks needed to cover answers + ID
+
+
+@dataclass(frozen=True, eq=False)
+class Form:
+    """Where things are: x in px right of the left track, rows by timing mark."""
+    number: str
+    top_x: np.ndarray            # top marks
+    blocks: tuple                # x of A-E in each block of 25 questions
+    id_x: tuple
+    id_row: int                  # timing mark of digit 0
+    count_x: tuple               # "item count" columns, units last (keys only)
+    n_marks: int                 # marks needed to cover answers + ID
+    pitch: float                 # px between timing marks
+    size: tuple                  # of the aligned picture
+    name_box: tuple              # parts of the aligned picture: top, bottom, left, right
+    id_box: tuple
+    # ink that the printed letters alone contribute; None means measure it on each page
+    blank: np.ndarray = None     # odd questions, then even ones
+    id_blank: np.ndarray = None
+    version_blank: np.ndarray = None
+    count_row: int = 21
+    version_row: int = 3
+
+    @property
+    def nq(self):
+        return 25 * len(self.blocks)
+
+    def spot(self, q, letter):
+        """(timing mark, x) of a bubble; q is 0-based."""
+        block, i = divmod(q, 25)
+        return 6 + block % 2 + 2 * i, self.blocks[block][LETTERS.index(letter)]
+
+    def at(self, mark, x):
+        """Pixel in the aligned picture."""
+        return int(40 + x), int(40 + mark * self.pitch)
+
+
+F95946 = Form(
+    "95946", np.array([67, 400, 499, 762], float),
+    ((103, 136, 169.5, 202.5, 236), (369, 402, 436, 469, 502)),
+    tuple(631 + 33.05 * i for i in range(10)), 45, (630, 663), 56, 25.06, (1080, 2110),
+    (1872, 1940, 135, 745), (1100, 1412, 600, 995),
+    blank=np.array([[.103, .125, .100, .118, .112], [.086, .109, .087, .106, .098]]),
+    id_blank=np.array([0.159, 0.118, 0.153, 0.153, 0.143, 0.156, 0.168, 0.131, 0.171, 0.168]),
+    version_blank=np.array([.352, .118, .084, .090]))          # this form's A is printed in black
+F106173 = Form(
+    "106173", np.array([68.45, 368.45, 535.08, 701.7]),
+    tuple(tuple(x + 33.34 * i for i in range(5)) for x in (101.83, 368.58, 635.2, 901.83)),
+    tuple(1201.83 + 33.33 * i for i in range(10)), 72, (1168.58, 1201.83, 1235.2), 82, 25.0, (1640, 2140),
+    (1865, 1940, 200, 830), (1765, 2085, 1205, 1580))
+FORMS = {f.number: f for f in (F95946, F106173)}
 
 
 @dataclass
@@ -32,9 +73,11 @@ class Sheet:
     file: str
     page: int
     image: np.ndarray = None
-    fill: np.ndarray = None      # 50 x 5 dark fraction
+    form: Form = None
+    fill: np.ndarray = None      # questions x 5 dark fraction
     id_fill: np.ndarray = None   # 10 digits x 10 columns
     count_fill: np.ndarray = None
+    version_fill: np.ndarray = None
     marks: np.ndarray = None
     u: np.ndarray = None
     error: str = ""
@@ -51,7 +94,7 @@ def pages(path):
 
 
 def find_marks(img):
-    """Return (left track centres ordered top to bottom, page x-direction)."""
+    """Return (form, left track centres ordered top to bottom, page x-direction, details)."""
     bw = (img < 140).astype(np.uint8)
     solid = cv2.morphologyEx(bw, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
     solid = cv2.morphologyEx(solid, cv2.MORPH_OPEN, np.ones((5, 15), np.uint8))
@@ -91,25 +134,24 @@ def find_marks(img):
     idx = np.concatenate([[0], np.cumsum(steps)])
     # direction of the rows = perpendicular to the track, refined by the top marks
     u = np.array([1.0, -a]) / np.hypot(1, a)
-    # the top marks share the row of mark 0: use them to anchor the numbering
+    # the top marks share the row of mark 0: use them to anchor the numbering and recognise the form
     best = None
-    for shift in (0, 1, 2, -1):
-        y0 = np.interp(0, idx + shift, left[:, 1]) if shift <= 0 else left[0, 1] - shift * pitch
-        p0 = np.array([a * y0 + b, y0])
-        exp = p0 + TOP_X[:, None] * u
-        if not len(top):
-            break
-        dist = np.linalg.norm(top[None] - exp[:, None], axis=2)
-        hit = dist.min(1) < 14
-        score = (hit.sum(), -dist.min(1)[hit].mean() if hit.any() else 0)
-        if best is None or score > best[0]:
-            best = (score, shift, top[dist.argmin(1)][hit], TOP_X[hit], p0)
+    for form in FORMS.values() if len(top) else ():
+        for shift in (0, 1, 2, -1):
+            y0 = np.interp(0, idx + shift, left[:, 1]) if shift <= 0 else left[0, 1] - shift * pitch
+            p0 = np.array([a * y0 + b, y0])
+            exp = p0 + form.top_x[:, None] * u
+            dist = np.linalg.norm(top[None] - exp[:, None], axis=2)
+            hit = dist.min(1) < 14
+            score = (hit.sum(), -dist.min(1)[hit].mean() if hit.any() else 0)
+            if best is None or score > best[0]:
+                best = (score, shift, top[dist.argmin(1)][hit], form.top_x[hit], form)
     if best is None or best[0][0] < 2:
         raise ValueError("top registration marks not found")
-    _, shift, pts, tx, p0 = best
+    _, shift, pts, tx, form = best
     idx = idx + shift
-    full = np.arange(N_MARKS)
-    if idx[-1] < N_MARKS - 1:
+    full = np.arange(form.n_marks)
+    if idx[-1] < form.n_marks - 1:
         raise ValueError("timing track is cut off")
     marks = np.stack([np.interp(full, idx, left[:, 0]), np.interp(full, idx, left[:, 1])], 1)
     if idx[0] > 0:
@@ -118,7 +160,7 @@ def find_marks(img):
     far = pts - marks[0]
     slope = (far[:, 1] * tx).sum() / (tx ** 2).sum()
     scale = (far[:, 0] * tx).sum() / (tx ** 2).sum()
-    return marks, np.array([scale, slope]), dict(
+    return form, marks, np.array([scale, slope]), dict(
         nleft=len(left), shift=int(shift), ntop=len(pts),
         top_resid=float(np.abs(far - tx[:, None] * [scale, slope]).max()),
         missing=int((np.diff(idx) > 1).sum()))
@@ -134,19 +176,23 @@ def dark(img, x, y):
     return float((p[_DISC] < 140).mean()) if p.shape == _DISC.shape else 0.0
 
 
-def aligned(sheet, size=(1080, 2110)):
-    """Page warped to a common frame: track at x=40, mark m at y=40+m*PITCH."""
-    i = np.array([0, N_MARKS - 1])
+def aligned(sheet):
+    """Page warped to a common frame: track at x=40, mark m at y=40+m*pitch."""
+    i = np.array([0, sheet.form.n_marks - 1])
     a, b = sheet.marks[i]
     src = np.float32([a, b, a + 900 * sheet.u])
-    dst = np.float32([[40, 40], [40, 40 + i[1] * PITCH], [940, 40]])
-    return cv2.warpAffine(sheet.image, cv2.getAffineTransform(src, dst), size,
+    dst = np.float32([[40, 40], [40, 40 + i[1] * sheet.form.pitch], [940, 40]])
+    return cv2.warpAffine(sheet.image, cv2.getAffineTransform(src, dst), sheet.form.size,
                           flags=cv2.INTER_AREA, borderValue=255)
 
 
-def question_row(q):
-    """q is 0-based. Returns (timing mark, column block)."""
-    return (6 + 2 * q, 0) if q < 25 else (7 + 2 * (q - 25), 1)
+def part(img, box):
+    return img[box[0]:box[1], box[2]:box[3]]
+
+
+def printed(fill):
+    """Ink of the empty bubbles in each column, from the page itself (most bubbles are empty)."""
+    return np.clip(np.percentile(fill, 30, axis=0), 0, 0.5)
 
 
 def read_page(file, page, img):
@@ -154,7 +200,7 @@ def read_page(file, page, img):
     for turned in (False, True):                 # some stacks are fed upside down
         view = np.ascontiguousarray(img[::-1, ::-1]) if turned else img
         try:
-            s.marks, s.u, s.info = find_marks(view)
+            s.form, s.marks, s.u, s.info = find_marks(view)
         except ValueError as e:
             s.error = s.error or str(e)
             continue
@@ -165,11 +211,18 @@ def read_page(file, page, img):
     if s.error:
         return s
     at = lambda m, x: dark(img, *(s.marks[m] + x * s.u))
-    s.fill = np.array([[at(question_row(q)[0], x) for x in COLS[question_row(q)[1]]] for q in range(50)])
-    s.id_fill = np.array([[at(ID_ROW0 + d, x) for x in ID_X] for d in range(10)])
-    s.count_fill = np.array([[at(COUNT_ROW0 + d, x) for x in COUNT_X] for d in range(10)])
-    s.fill -= np.where(np.arange(50)[:, None] % 2 == 0, BLANK_ODD, BLANK_EVEN)
-    s.id_fill -= ID_BLANK[:, None]
+    f = s.form
+    s.fill = np.array([[at(*f.spot(q, l)) for l in LETTERS] for q in range(f.nq)])
+    s.id_fill = np.array([[at(f.id_row + d, x) for x in f.id_x] for d in range(10)])
+    s.count_fill = np.array([[at(f.count_row + d, x) for x in f.count_x] for d in range(10)])
+    s.version_fill = np.array([at(f.version_row, x) for x in f.blocks[0][:len(VERSIONS)]])
+    blank = f.blank if f.blank is not None else [printed(s.fill[::2]), printed(s.fill[1::2])]
+    if f.blank is None:
+        s.count_fill -= np.clip(np.median(s.count_fill[:, -2:]), 0, 0.5)     # tens and units are mostly empty
+    s.version_fill -= f.version_blank if f.version_blank is not None else np.mean(blank, 0)[:len(VERSIONS)]
+    for odd in (0, 1):
+        s.fill[odd::2] -= blank[odd]
+    s.id_fill -= (f.id_blank if f.id_blank is not None else printed(s.id_fill.T))[:, None]
     return s
 
 
@@ -219,8 +272,22 @@ def item_count(sheet):
     n = ""
     for col in sheet.count_fill.T:
         o = np.argsort(col)[::-1]
-        if col[o[0]] > 0.35 and col[o[1]] < 0.25:
+        if col[o[0]] <= 0.35:
+            n += " "
+        elif col[o[1]] < 0.25:
             n += str(o[0])
-        elif col[o[0]] > 0.35:
+        else:
             return None
-    return int(n) if n and 1 <= int(n) <= 50 else None
+    n = n.lstrip()                                # "3 " is a 30 with its 0 forgotten, not a 3
+    return int(n) if n.isdigit() and 1 <= int(n) <= sheet.form.nq else None
+
+
+def version(sheet):
+    """(KEY ID letter or '', problem or '')."""
+    v = sheet.version_fill - min(0.0, float(np.median(sheet.version_fill)))
+    o = np.argsort(v)[::-1]
+    if v[o[0]] < FAINT:
+        return "", "No test version marked"
+    if v[o[1]] > 0.5 * v[o[0]]:
+        return "", "Two test versions marked: " + " and ".join(sorted((VERSIONS[o[0]], VERSIONS[o[1]])))
+    return VERSIONS[o[0]], ""

@@ -10,7 +10,10 @@ anything the app wasn't sure about, and export the grades to Brightspace or Exce
 ## What you need
 
 - A Mac with macOS 14 or later, or a PC with 64-bit Windows 10 or 11
-- Exams taken on **Scantron form 95946** (50 questions, A–E). Other forms won't work.
+- Exams taken on one of these Scantron forms. The app tells them apart by itself; other forms won't work.
+  - **95946** (Test Sheet 50/W, 50 questions)
+  - **106173** (SelfScore Test Sheet 100, 100 questions). This one is new and has only been tested
+    on a sample form, not real scans, so check a few sheets by hand before you rely on it.
 - The forms scanned to **PDF**, one form per page. The app was developed with black-and-white scans at 200 dpi.
 
 ## Install
@@ -50,11 +53,34 @@ install the newer version over the old one. Your corrections are kept.
 3. **Open Scantron Scorer and drop in the PDFs** for that one exam.
 4. **Go through the Review tab**, then export.
 
-If the app can't tell which page is the key, it asks you.
+If the app can't tell which page is the key, it asks you. If it can't read one of the
+key's answers, it asks for that too, at the top of the Review tab.
+
+### Add forms later
+
+Got a makeup exam, or a page that was missed? Open the exam, click **Add PDFs**, and choose
+the new scans. (You can also drop them on the window.) Your corrections, class lists and
+accepted answers stay as they are. From then on, opening any earlier set of PDFs for this exam
+brings back the whole exam. If you have moved an added PDF, the app asks you to add it again. To undo a mistake, use **File > Remove a PDF from This Exam**.
+
+### Several versions of a test
+
+1. Make a key for each version. On each one, bubble in the Item Count and the version's letter
+   (A–D) in the **KEY ID** box at the top.
+2. Have students bubble in their version's letter in the same box.
+3. Scan everything together. Each student is scored with the key for their version.
+
+**Review** lists anyone who marked no version, marked two, or whose answers fit a different
+version much better than the one they marked. It shows how many they would get right with each
+key, and Return picks the best fit. Students with no clear version aren't scored until you choose one.
+
+Every version needs the same number of questions. Question statistics are kept separate for each
+version, because question 5 may not be the same question on both. If the keys don't have their
+letters filled in, click **Change key** on the Summary tab and choose a page for each version.
 
 ### Check what the app wasn't sure about
 
-**Review** collects faint marks, erasures, double marks, blanks and problem IDs.
+**Review** collects faint marks, erasures, double marks, blanks, problem IDs and unclear answers on the key.
 Press Return (Enter on Windows) to keep the app's reading, or a letter to change it. Blank
 and double-marked answers count as wrong unless you change them.
 
@@ -119,7 +145,8 @@ gradebook. The export window tells you how many, and why.
 ## Privacy
 
 - Nothing is sent over the internet. Your scans are never changed.
-- Corrections are saved automatically and come back when you open the same PDFs. They
+- Corrections are saved automatically and come back when you open the same PDFs, even if you
+  have renamed or moved them. They
   include student IDs. Class lists are read from where you saved them, not copied. To erase them, delete this folder:
   - Mac: `~/Library/Application Support/Scantron Scorer`
   - Windows: `%LOCALAPPDATA%\Scantron Scorer Data` (uninstalling the app leaves it in place)
@@ -129,8 +156,8 @@ gradebook. The export window tells you how many, and why.
 
 | Problem | What to do |
 |---|---|
-| A page is listed as unreadable | Make sure it's form 95946 and that the black marks along the edge aren't cut off. Rescan it, or enter the answers by hand. |
-| The app asks for the key | The key's Item Count isn't filled in, or more than one form has it filled in. Choose the right page. |
+| A page is listed as unreadable | Make sure it's form 95946 or 106173 and that the black marks along the edge aren't cut off. Rescan it, or enter the answers by hand. |
+| The app asks for the key | The key's Item Count isn't completely filled in (30 needs both the 3 and the 0), or several keys don't have different KEY ID letters. Choose the right page or pages. |
 | Many students aren't on the class list | Check that the Albert roster is for the right course, and that you added every section. |
 | Brightspace doesn't recognize the grades | Compare the grade item name with the one in Brightspace, including spaces. |
 
@@ -138,11 +165,11 @@ gradebook. The export window tells you how many, and why.
 
 | File | Purpose |
 |---|---|
-| `reader.py` | Aligns each page and reads the bubbles |
+| `reader.py` | Recognizes the form, aligns each page and reads the bubbles. Each form is described by a `Form` |
 | `exam.py` | Corrections, scoring, statistics and exports |
 | `classlist.py` | Reads Albert rosters and Brightspace gradebooks and links them |
 | `app.py` | The interface (PySide6) |
-| `score.py` | Command-line version: `.venv/bin/python score.py FOLDER -o results.xlsx` |
+| `score.py` | Command-line version: `.venv/bin/python score.py FOLDER -o results.xlsx` (`--help` shows how to name the keys) |
 | `install.sh` | Builds the Mac app from source and installs it in `~/Applications` (needs [Python 3.12+](https://www.python.org/downloads/)) |
 | `build.sh` | Builds the Mac app into `dist/`; add a file name ending in `.dmg` to make a disk image too |
 | `windows/build.ps1` | Builds the Windows app and installer (needs [Inno Setup 6](https://jrsoftware.org/isdl.php)) |
@@ -153,6 +180,7 @@ The tests make their own fake exam, so no student data is needed:
 .venv/bin/python tests/test_demo.py
 .venv/bin/python tests/test_lists.py
 .venv/bin/python tests/test_app.py
+.venv/bin/python tests/test_versions.py
 ```
 
 On Windows, use `.venv\Scripts\python` instead. 

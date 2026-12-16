@@ -9,6 +9,7 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import reader as R
 
+F = R.F95946
 rnd, out = random.Random(7), Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
 blank = cv2.imread(str(Path(__file__).parent / "template.png"), 0)
@@ -19,7 +20,7 @@ key = [rnd.choice("ABCD") for _ in range(NQ)]
 
 
 def mark(img, m, x, dark=1.0):
-    cx, cy = 40 + x + rnd.uniform(-2, 2), 40 + m * R.PITCH + rnd.uniform(-1.5, 1.5)
+    cx, cy = 40 + x + rnd.uniform(-2, 2), 40 + m * F.pitch + rnd.uniform(-1.5, 1.5)
     yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]][:, int(cy) - 14:int(cy) + 15, int(cx) - 18:int(cx) + 19]
     inside = ((xx - cx) / 14) ** 2 + ((yy - cy) / 9.5) ** 2 < 1
     ink = np.random.default_rng(rnd.randrange(1 << 30)).random(inside.shape) < 0.75 * dark
@@ -29,16 +30,15 @@ def mark(img, m, x, dark=1.0):
 def form(answers, sid, name, light=1.0, count=None):
     img = blank.copy()
     for q, a in enumerate(answers):
-        m, b = R.question_row(q)
         for l in a.upper():
-            mark(img, m, R.COLS[b][R.LETTERS.index(l)], light)
+            mark(img, *F.spot(q, l), light)
         if a.islower():     # lower case means an erased second mark next to it
-            mark(img, m, R.COLS[b][(R.LETTERS.index(a.upper()) + 1) % 5], 0.2)
+            mark(img, *F.spot(q, R.LETTERS[(R.LETTERS.index(a.upper()) + 1) % 5]), 0.2)
     for i, d in enumerate(sid):
-        mark(img, R.ID_ROW0 + int(d), R.ID_X[i], light) if d != " " else None
+        mark(img, F.id_row + int(d), F.id_x[i], light) if d != " " else None
     if count:
-        for x, d in zip(R.COUNT_X, f"{count:02d}"):
-            mark(img, R.COUNT_ROW0 + int(d), x)
+        for x, d in zip(F.count_x, f"{count:02d}"):
+            mark(img, F.count_row + int(d), x)
     cv2.putText(img, name, (240, 1920), cv2.FONT_HERSHEY_SCRIPT_SIMPLEX, 1.3, 0, 2, cv2.LINE_AA)
     page = np.full((2200, 1700), 255, np.uint8)
     angle, dx, dy = rnd.uniform(-2, 2), rnd.uniform(25, 60), rnd.uniform(25, 50)
