@@ -12,7 +12,7 @@ anything the app wasn't sure about, and export the grades to Brightspace or Exce
 - A Mac with macOS 14 or later, or a PC with 64-bit Windows 10 or 11
 - Exams taken on one of these Scantron forms. The app tells them apart by itself; other forms won't work.
   - **95946** (Test Sheet 50/W, 50 questions)
-  - **106173** (SelfScore Test Sheet 100, 100 questions). This one is new and has only been tested
+  - **106173** (SelfScore Test Sheet 100, 100 questions). **Experimental:** it has only been tested
     on a sample form, not real scans, so check a few sheets by hand before you rely on it.
 - The forms scanned to **PDF**, one form per page. The app was developed with black-and-white scans at 200 dpi.
 

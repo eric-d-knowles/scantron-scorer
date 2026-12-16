@@ -16,7 +16,7 @@ from classlist import ALBERT, GRADEBOOK
 from exam import EVERYONE, NO_VERSION, Exam, ExamError, digits, page_image
 
 APP = "Scantron Scorer"
-VERSION = "1.1.0"                     # a release tag must match this
+VERSION = "1.2.0"                     # a release tag must match this
 HERE = Path(__file__).parent
 DRAW_MARKS = sys.platform == "win32"
 ENTER = "Return" if sys.platform == "darwin" else "Enter"
@@ -1245,7 +1245,7 @@ class DropZone(QFrame):
         b.clicked.connect(win.choose_pdfs)
         v.addWidget(b, 0, Qt.AlignCenter)
         v.addSpacing(14)
-        v.addWidget(text(f"Works with Scantron forms {' and '.join(R.FORMS)}. Everything stays on this computer. Version {VERSION}", 11, soft=True), 0, Qt.AlignCenter)
+        v.addWidget(text(f"Works with Scantron forms 95946 and 106173 (experimental). Everything stays on this computer. Version {VERSION}", 11, soft=True), 0, Qt.AlignCenter)
 
 
 class Window(QMainWindow):
