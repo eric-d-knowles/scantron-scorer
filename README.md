@@ -61,16 +61,18 @@ key's answers, it asks for that too, at the top of the Review tab.
 Got a makeup exam, or a page that was missed? Open the exam, click **Add PDFs**, and choose
 the new scans. (You can also drop them on the window.) Your corrections, class lists and
 accepted answers stay as they are. From then on, opening any earlier set of PDFs for this exam
-brings back the whole exam. If you have moved an added PDF, the app asks you to add it again. To undo a mistake, use **File > Remove a PDF from This Exam**.
+brings back the whole exam. If you have moved an added PDF, the app asks you to add it again.
+To undo a mistake, use **File > Remove a PDF from This Exam**.
 
 ### Save the whole exam as one file
 
 Click **Save exam as…** to put the scans, your corrections and the class lists into one file, such as
 `Midterm.scantron`. Use it to archive an exam, move it to another computer, or hand it to a teaching
-assistant who has the app. Open it with a double-click, or drop it on the window. Everything comes back,
+assistant who has version 1.3 or later of the app. Open it with a double-click, or drop it on the window. Everything comes back,
 and you can keep working: add PDFs, change the key, correct answers and export grades.
 
-- Once an exam is saved this way, every later change goes into the file by itself.
+- Once an exam is saved this way, every later change goes into the file by itself. You no longer need
+  the original PDFs, but if you drop them in, the app opens the exam file.
 - Don't work on the same file on two computers at once. The app can't combine two people's
   corrections. If the file was changed elsewhere after you opened it, the app warns you and leaves it alone.
 - The file holds student records and has no password, so store and send it accordingly.
@@ -90,6 +92,8 @@ Every version needs the same number of questions. Question statistics are kept s
 version, because question 5 may not be the same question on both. If the keys don't have their
 letters filled in, click **Change key** on the Summary tab and choose a page for each version.
 
+![Reviewing a student who marked version B but whose answers fit version A](docs/versions.png)
+
 ### Check what the app wasn't sure about
 
 **Review** collects faint marks, erasures, double marks, blanks, problem IDs and unclear answers on the key.
@@ -101,7 +105,8 @@ and double-marked answers count as wrong unless you change them.
 ### Look at individual students
 
 **Students** shows each form with correct answers circled in green, wrong ones in
-red, and the right answer in blue. You can fix an answer or ID, or leave a sheet out.
+red, and the right answer in blue. You can fix an answer, ID or test version, or leave a sheet out. In the ID box, type
+the ID, or type part of a name and choose the student from your class list.
 
 ![One student's form with each answer marked right or wrong](docs/students.png)
 
@@ -184,7 +189,7 @@ gradebook. The export window tells you how many, and why.
 | `examfile.py` | Exam files: an SQLite database with the PDFs, class lists and corrections |
 | `classlist.py` | Reads Albert rosters and Brightspace gradebooks and links them |
 | `app.py` | The interface (PySide6) |
-| `score.py` | Command-line version: `.venv/bin/python score.py FOLDER -o results.xlsx` (`--help` shows how to name the keys) |
+| `score.py` | Command-line version: `.venv/bin/python score.py FOLDER -o results.xlsx`. It also reads exam files (`--help` shows how to name the keys) |
 | `install.sh` | Builds the Mac app from source and installs it in `~/Applications` (needs [Python 3.12+](https://www.python.org/downloads/)) |
 | `build.sh` | Builds the Mac app into `dist/`; add a file name ending in `.dmg` to make a disk image too |
 | `windows/build.ps1` | Builds the Windows app and installer (needs [Inno Setup 6](https://jrsoftware.org/isdl.php)) |
@@ -199,7 +204,7 @@ The tests make their own fake exam, so no student data is needed:
 .venv/bin/python tests/test_examfile.py
 ```
 
-On Windows, use `.venv\Scripts\python` instead. 
+On Windows, use `.venv\Scripts\python` instead.
 
 **Releases:** every push to `main` builds, installs and tests the app on Windows, Apple
 silicon and Intel. To publish a release, change `VERSION` in `app.py`, commit, then push
