@@ -28,6 +28,7 @@ jobs:
           & $py tests\test_lists.py; if ($LASTEXITCODE) { exit 1 }
           & $py tests\test_app.py; if ($LASTEXITCODE) { exit 1 }
           & $py tests\test_versions.py; if ($LASTEXITCODE) { exit 1 }
+          & $py tests\test_examfile.py; if ($LASTEXITCODE) { exit 1 }
           & $py tests\screenshots.py screenshots; if ($LASTEXITCODE) { exit 1 }
           & $py tests\screenshots.py screenshots\dark dark; if ($LASTEXITCODE) { exit 1 }
       - name: Install with the real installer and test the installed app
@@ -48,6 +49,18 @@ jobs:
           if ($p.HasExited) { throw "The window closed by itself" }
           if ($p.MainWindowTitle -ne "Scantron Scorer") { throw "The main window did not open" }
           Stop-Process -Id $p.Id
+          # an exam file opens with a double-click
+          .venv\Scripts\python -c "from exam import Exam; Exam(['demo'], use_saved=False).save_as('Demo exam.scantron')"
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Process "Demo exam.scantron"
+          $title = ""
+          foreach ($i in 1..60) {
+            Start-Sleep 1
+            $title = (Get-Process "Scantron Scorer" -ErrorAction SilentlyContinue | Select-Object -First 1).MainWindowTitle
+            if ($title -like "Demo exam.scantron*") { break }
+          }
+          if ($title -notlike "Demo exam.scantron*") { throw "The exam file did not open: $title" }
+          Stop-Process -Name "Scantron Scorer"
       - uses: actions/upload-artifact@v7
         with:
           name: app-Windows
@@ -85,6 +98,7 @@ jobs:
           .venv/bin/python tests/test_lists.py
           .venv/bin/python tests/test_app.py
           .venv/bin/python tests/test_versions.py
+          .venv/bin/python tests/test_examfile.py
           .venv/bin/python tests/screenshots.py screenshots
           .venv/bin/python tests/screenshots.py screenshots/dark dark
       - name: Install from the disk image and test the installed app
@@ -101,6 +115,15 @@ jobs:
           open "/Applications/Scantron Scorer.app"
           sleep 12
           pgrep -f "$exe"
+          pkill -f "$exe"
+          # exam files open in the app with a double-click, and the installed app can read them
+          .venv/bin/python -c "from exam import Exam; Exam(['demo'], use_saved=False).save_as('Demo exam.scantron')"
+          "$exe" --check "Demo exam.scantron" | grep "60 students, 30 questions, mean 20.5167"
+          sleep 2
+          open "Demo exam.scantron"
+          sleep 25
+          pgrep -f "$exe"
+          defaults read "com.scantronscorer.Scantron Scorer" folder | grep -x "$PWD"
           pkill -f "$exe"
       - uses: actions/upload-artifact@v7
         with:

@@ -13,10 +13,11 @@ from PySide6.QtWidgets import (
     QTabWidget, QToolTip, QVBoxLayout, QWidget)
 import reader as R
 from classlist import ALBERT, GRADEBOOK
+from examfile import EXT, is_exam_file
 from exam import EVERYONE, NO_VERSION, Exam, ExamError, digits, page_image
 
 APP = "Scantron Scorer"
-VERSION = "1.2.1"                     # a release tag must match this
+VERSION = "1.3.0"                     # a release tag must match this
 HERE = Path(__file__).parent
 DRAW_MARKS = sys.platform == "win32"
 ENTER = "Return" if sys.platform == "darwin" else "Enter"
@@ -652,7 +653,7 @@ class StudentsTab(QSplitter):
             mark.setText("" if not st.key else "✓" if good else f"✗ {key_text(st.key.accept[q])}")
             mark.setStyleSheet(f"color:{t['good' if good else 'bad']}; font-weight:600")
         self.loading = False
-        img = cv2.cvtColor(page_image(st.sheet.path, st.sheet.page), cv2.COLOR_GRAY2BGR)
+        img = cv2.cvtColor(page_image(st.sheet.source, st.sheet.page), cv2.COLOR_GRAY2BGR)
         if form := st.sheet.form if not st.sheet.error else None:
             for q, l in enumerate(st.letters[:form.nq]):
                 def ring(letter, color, width):
@@ -797,7 +798,7 @@ class ReviewTab(QSplitter):
         self.title.setText(i.label)
         self.why.setText(why)
         self.where.setText(s.sheet.where)
-        img, form = page_image(s.sheet.path, s.sheet.page), s.sheet.form
+        img, form = page_image(s.sheet.source, s.sheet.page), s.sheet.form
         self.pic2.hide()
         if q is not None and form and q < form.nq:
             x, y = form.at(*form.spot(q, "A"))
@@ -1009,7 +1010,7 @@ class KeyDialog(QDialog):
     def show_page(self, r):
         if 0 <= r < len(self.sheets):
             s = self.sheets[r]
-            img = page_image(s.path, s.page)
+            img = page_image(s.source, s.page)
             self.pic.setPixmap(scaled(pixmap(img[:int(img.shape[1] * 1.35)]), 330))
 
     def pick(self, r):
@@ -1222,7 +1223,7 @@ class BrightspaceDialog(QDialog):
             QMessageBox.warning(self, APP, f"The file could not be saved.\n\n{x}")
             return
         e.state.update(prefix=prefix)
-        e.save()
+        self.win.change(e.save)
         self.accept()
         self.win.statusBar().showMessage(f"Saved {n} grades to {path}", 15000)
 
@@ -1257,7 +1258,8 @@ class DropZone(QFrame):
         v.setSpacing(12)
         v.addWidget(text("Drop your scanned PDFs here", 22, True), 0, Qt.AlignCenter)
         v.addWidget(text("Include the key with the student forms. It can be on any page.", 13, soft=True), 0, Qt.AlignCenter)
-        b = QPushButton("Choose PDFs…")
+        v.addWidget(text("You can also drop in an exam file you saved earlier.", 13, soft=True), 0, Qt.AlignCenter)
+        b = QPushButton("Choose files…")
         b.setProperty("primary", True)
         b.clicked.connect(win.choose_pdfs)
         v.addWidget(b, 0, Qt.AlignCenter)
@@ -1302,7 +1304,8 @@ class Window(QMainWindow):
         self.name.editingFinished.connect(self.rename)
         row.addWidget(self.name)
         row.addStretch()
-        for label, f in (("Open another exam…", self.choose_pdfs), ("Add PDFs…", self.choose_more), ("Class lists…", self.choose_roster)):
+        for label, f in (("Open another exam…", self.choose_pdfs), ("Add PDFs…", self.choose_more), ("Class lists…", self.choose_roster),
+                         ("Save exam as…", self.save_as)):
             b = QPushButton(label)
             b.clicked.connect(f)
             row.addWidget(b)
@@ -1333,8 +1336,9 @@ class Window(QMainWindow):
             menu.addAction(a)
             return a
         m = self.menuBar().addMenu("File")
-        add(m, "Open PDFs…", self.choose_pdfs, QKeySequence.Open)
-        self.only = [add(m, "Add PDFs to This Exam…", self.choose_more), add(m, "Remove a PDF from This Exam…", self.remove_pdf),
+        add(m, "Open PDFs or an Exam File…", self.choose_pdfs, QKeySequence.Open)
+        self.only = [add(m, "Save Exam", self.save, QKeySequence.Save), add(m, "Save Exam As…", self.save_as, "Ctrl+Shift+S"),
+                     add(m, "Add PDFs to This Exam…", self.choose_more), add(m, "Remove a PDF from This Exam…", self.remove_pdf),
                      add(m, "Class Lists…", self.choose_roster), add(m, "Export for Brightspace…", self.export_brightspace, "Ctrl+E"),
                      add(m, "Export to Excel…", self.export_excel, "Ctrl+Shift+E")]
         m = self.menuBar().addMenu("Edit")
@@ -1404,7 +1408,7 @@ class Window(QMainWindow):
             QTimer.singleShot(0, lambda: self.dropped(pdfs))
 
     def dropped(self, pdfs):
-        if not self.exam:
+        if not self.exam or any(map(is_exam_file, pdfs)):
             self.load(pdfs)
             return
         box = QMessageBox(self)
@@ -1424,7 +1428,7 @@ class Window(QMainWindow):
         return self.settings.value("folder", str(Path.home()))
 
     def choose_pdfs(self):
-        files, _ = QFileDialog.getOpenFileNames(self, "Choose the scanned PDFs for one exam", self.folder(), "PDF files (*.pdf)")
+        files, _ = QFileDialog.getOpenFileNames(self, "Choose the scanned PDFs for one exam, or an exam file", self.folder(), f"PDFs and exam files (*.pdf *{EXT})")
         if files:
             self.load(files)
 
@@ -1432,6 +1436,15 @@ class Window(QMainWindow):
         files, _ = QFileDialog.getOpenFileNames(self, "Choose PDFs to add to this exam", self.folder(), "PDF files (*.pdf)")
         if files:
             self.add_pdfs(files)
+
+    def open_when_free(self, paths):
+        """Open a file the system handed over, once nothing else is going on."""
+        if (self.loader and self.loader.isRunning()) or QApplication.activeModalWidget():
+            QTimer.singleShot(300, lambda: self.open_when_free(paths))
+            return
+        self.raise_()
+        self.activateWindow()
+        self.load(paths)
 
     def load(self, paths):
         self.start(paths, lambda progress: Exam(paths, progress), self.loaded)
@@ -1496,6 +1509,9 @@ class Window(QMainWindow):
         self.show_exam()
         try:
             keys = e.attach(*found)
+        except ExamError as x:
+            QMessageBox.warning(self, APP, f"Nothing was added.\n\n{x}")
+            return
         except OSError as x:
             keys = []
             QMessageBox.warning(self, APP, f"The forms were added, but this could not be saved to disk.\n\n{x}")
@@ -1524,6 +1540,8 @@ class Window(QMainWindow):
     def refresh(self):
         for w in (self.summary, self.questions, self.students, self.review):
             w.refresh()
+        f = self.exam.file
+        self.setWindowTitle(f"{f.path.name} – {APP}" if f else APP)
         n = len(self.exam.issues)
         self.tabs.setTabText(3, f"Review ({n})" if n else "Review ✓")
 
@@ -1560,6 +1578,7 @@ class Window(QMainWindow):
             self.exam.add_lists(files)
         except (ExamError, OSError) as x:
             QMessageBox.warning(self, APP, str(x))
+            self.refresh()
             return
         self.refresh()
         hit = sum(bool(s.person) for s in self.exam.active)
@@ -1577,6 +1596,39 @@ class Window(QMainWindow):
         self.students.search.clear()
         self.tabs.setCurrentWidget(self.students)
         self.students.select(key)
+
+    # exam files ------------------------------------------------------------
+    def save(self):
+        self.rename()
+        if self.exam.file:
+            self.statusBar().showMessage(f"Every change is already saved in {self.exam.file.path.name}.", 8000)
+        else:
+            self.save_as()
+
+    def save_as(self):
+        self.rename()
+        e = self.exam
+        f = self.ask_save(e.state["name"] + EXT, f"Scantron Scorer exam (*{EXT})")
+        if not f:
+            return
+        if not is_exam_file(f):
+            f += EXT
+            if Path(f).exists() and QMessageBox.question(self, APP, f"{Path(f).name} already exists. Replace it?") != QMessageBox.Yes:
+                return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            e.save_as(f)
+            problem = ""
+        except (OSError, ExamError) as x:
+            problem = str(x)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if problem:
+            QMessageBox.warning(self, APP, f"The exam could not be saved.\n\n{problem}")
+            return
+        self.refresh()
+        left = f" It doesn't include {', '.join(x['name'] for x in e.missing)}, which could not be found." if e.missing else ""
+        self.statusBar().showMessage(f"Saved {Path(f).name}, with its PDFs and class lists.{left} From now on, every change is saved in that file.", 20000)
 
     # exports ---------------------------------------------------------------
     def ask_save(self, name, kind):
@@ -1601,6 +1653,22 @@ class Window(QMainWindow):
                 QMessageBox.warning(self, APP, f"The file could not be saved.\n\n{x}")
 
 
+class Application(QApplication):
+    """Also receives files that were double-clicked in the Finder."""
+    def __init__(self, argv):
+        super().__init__(argv)
+        self.window, self.waiting = None, None
+
+    def event(self, e):
+        if e.type() == QEvent.FileOpen and e.file():
+            if self.window:
+                self.window.open_when_free([e.file()])
+            else:
+                self.waiting = [e.file()]
+            return True
+        return super().event(e)
+
+
 def main():
     if "--check" in sys.argv:           # read PDFs without a window and print totals
         e = Exam(sys.argv[sys.argv.index("--check") + 1:], use_saved=False)
@@ -1611,15 +1679,16 @@ def main():
         else:
             print(line)
         return
-    app = QApplication(sys.argv)
+    app = Application(sys.argv)
     app.setApplicationName(APP)
     app.setApplicationVersion(VERSION)
     if sys.platform == "win32":         # macOS takes the icon from the app bundle
         app.setWindowIcon(QIcon(str(HERE / "icon.png")))
     w = Window()
     w.show()
-    if len(sys.argv) > 1:
-        w.load(sys.argv[1:])
+    app.window = w
+    if paths := sys.argv[1:] or app.waiting:
+        w.load(paths)
     sys.exit(app.exec())
 
 

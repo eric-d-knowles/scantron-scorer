@@ -18,6 +18,7 @@ UninstallDisplayIcon={app}\Scantron Scorer.exe
 OutputDir=..\dist
 OutputBaseFilename=ScantronScorer-Windows-Setup
 WizardStyle=modern
+ChangesAssociations=yes
 
 [Tasks]
 Name: desktopicon; Description: "Add a desktop shortcut"
@@ -27,6 +28,12 @@ Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
 Source: "..\dist\Scantron Scorer\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+
+[Registry]
+Root: HKA; Subkey: "Software\Classes\.scantron"; ValueType: string; ValueData: "ScantronScorer.Exam"; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\ScantronScorer.Exam"; ValueType: string; ValueData: "Scantron Scorer exam"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\ScantronScorer.Exam\DefaultIcon"; ValueType: string; ValueData: "{app}\Scantron Scorer.exe,0"
+Root: HKA; Subkey: "Software\Classes\ScantronScorer.Exam\shell\open\command"; ValueType: string; ValueData: """{app}\Scantron Scorer.exe"" ""%1"""
 
 [Icons]
 Name: "{autoprograms}\Scantron Scorer"; Filename: "{app}\Scantron Scorer.exe"

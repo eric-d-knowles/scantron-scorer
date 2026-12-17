@@ -63,6 +63,18 @@ the new scans. (You can also drop them on the window.) Your corrections, class l
 accepted answers stay as they are. From then on, opening any earlier set of PDFs for this exam
 brings back the whole exam. If you have moved an added PDF, the app asks you to add it again. To undo a mistake, use **File > Remove a PDF from This Exam**.
 
+### Save the whole exam as one file
+
+Click **Save exam as…** to put the scans, your corrections and the class lists into one file, such as
+`Midterm.scantron`. Use it to archive an exam, move it to another computer, or hand it to a teaching
+assistant who has the app. Open it with a double-click, or drop it on the window. Everything comes back,
+and you can keep working: add PDFs, change the key, correct answers and export grades.
+
+- Once an exam is saved this way, every later change goes into the file by itself.
+- Don't work on the same file on two computers at once. The app can't combine two people's
+  corrections. If the file was changed elsewhere after you opened it, the app warns you and leaves it alone.
+- The file holds student records and has no password, so store and send it accordingly.
+
 ### Several versions of a test
 
 1. Make a key for each version. On each one, bubble in the Item Count and the version's letter
@@ -145,6 +157,7 @@ gradebook. The export window tells you how many, and why.
 ## Privacy
 
 - Nothing is sent over the internet. Your scans are never changed.
+- Exam files you save contain the scans, class lists and corrections. Deleting one doesn't erase the app's own record, described next.
 - Corrections are saved automatically and come back when you open the same PDFs, even if you
   have renamed or moved them. They
   include student IDs. Class lists are read from where you saved them, not copied. To erase them, delete this folder:
@@ -156,6 +169,7 @@ gradebook. The export window tells you how many, and why.
 
 | Problem | What to do |
 |---|---|
+| An exam file "was changed somewhere else" | Someone saved changes to it after you opened it. If you need your own unsaved changes, choose **File > Save Exam As** with a new name. Then open the original again. |
 | A page is listed as unreadable | Make sure it's form 95946 or 106173 and that the black marks along the edge aren't cut off. Rescan it, or enter the answers by hand. |
 | The app asks for the key | The key's Item Count isn't completely filled in (30 needs both the 3 and the 0), or several keys don't have different KEY ID letters. Choose the right page or pages. |
 | Many students aren't on the class list | Check that the Albert roster is for the right course, and that you added every section. |
@@ -167,6 +181,7 @@ gradebook. The export window tells you how many, and why.
 |---|---|
 | `reader.py` | Recognizes the form, aligns each page and reads the bubbles. Each form is described by a `Form` |
 | `exam.py` | Corrections, scoring, statistics and exports |
+| `examfile.py` | Exam files: an SQLite database with the PDFs, class lists and corrections |
 | `classlist.py` | Reads Albert rosters and Brightspace gradebooks and links them |
 | `app.py` | The interface (PySide6) |
 | `score.py` | Command-line version: `.venv/bin/python score.py FOLDER -o results.xlsx` (`--help` shows how to name the keys) |
@@ -181,6 +196,7 @@ The tests make their own fake exam, so no student data is needed:
 .venv/bin/python tests/test_lists.py
 .venv/bin/python tests/test_app.py
 .venv/bin/python tests/test_versions.py
+.venv/bin/python tests/test_examfile.py
 ```
 
 On Windows, use `.venv\Scripts\python` instead. 
@@ -189,7 +205,7 @@ On Windows, use `.venv\Scripts\python` instead.
 silicon and Intel. To publish a release, change `VERSION` in `app.py`, commit, then push
 a matching tag such as `v1.1.1`. It is published only if every test passes.
 
-`.gitignore` blocks PDFs, CSVs and spreadsheets so that student records aren't
+`.gitignore` blocks PDFs, CSVs, spreadsheets and exam files so that student records aren't
 committed by accident. Please keep it that way.
 
 ## License

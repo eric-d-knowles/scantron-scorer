@@ -54,7 +54,7 @@ e.state["by"] = "org"
 assert e.brightspace_rows("M")[0][0][0] == "OrgDefinedId" and e.brightspace_rows("M")[0][1][0].startswith("N")
 
 # the roster resaved from Excel, and split into two sections
-table = C.read_rows(demo / "albert.XLS")
+table = C.read_rows((demo / "albert.XLS").read_bytes())
 table = table[next(n for n, r in enumerate(table) if "Campus ID" in r):]
 wb = Workbook()
 for r in [["Class Detail: DEMO"], []] + table[:30]:

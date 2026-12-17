@@ -13,6 +13,11 @@ for pair in "CFBundleShortVersionString $version" "CFBundleVersion $version" "LS
   /usr/libexec/PlistBuddy -c "Delete :${pair%% *}" "$plist" 2>/dev/null || true
   /usr/libexec/PlistBuddy -c "Add :${pair%% *} string ${pair#* }" "$plist"
 done
+# exam files open with a double-click
+plutil -replace UTExportedTypeDeclarations -json '[{"UTTypeIdentifier": "local.scantron-scorer.exam", "UTTypeDescription": "Scantron Scorer exam",
+  "UTTypeConformsTo": ["public.data"], "UTTypeTagSpecification": {"public.filename-extension": ["scantron"]}}]' "$plist"
+plutil -replace CFBundleDocumentTypes -json '[{"CFBundleTypeName": "Scantron Scorer exam", "CFBundleTypeRole": "Editor", "LSHandlerRank": "Owner",
+  "CFBundleTypeIconFile": "icon.icns", "LSItemContentTypes": ["local.scantron-scorer.exam"]}]' "$plist"
 codesign --force --deep --sign - "$app"          # the edit above undoes the first signature
 codesign --verify --deep --strict "$app"
 if [[ -n "$1" ]]; then

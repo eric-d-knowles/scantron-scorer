@@ -1,5 +1,5 @@
 """Class lists: the Albert class roster (N-numbers and NetIDs) and the Brightspace gradebook export."""
-import csv, io, re
+import csv, hashlib, io, re
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -47,9 +47,8 @@ class _Table(HTMLParser):
             self.rows[-1][-1] += data
 
 
-def read_rows(path):
+def read_rows(raw):
     """Rows of text from a CSV, an .xlsx, or Albert's .XLS download (which is really a web page)."""
-    raw = Path(path).read_bytes()
     if raw[:4] == b"\xd0\xcf\x11\xe0":
         raise ListError("This is an old-style Excel file. Open it in Excel, save it as .xlsx or CSV, and choose that file.")
     if raw[:2] == b"PK":
@@ -75,9 +74,12 @@ def read_rows(path):
 
 class ClassList:
     """One file. people: dicts of id, netid, name, org and user (the last two as Brightspace writes them)."""
-    def __init__(self, path):
+    def __init__(self, path, data=None):
+        """data is the file's contents when it comes from an exam file instead of the disk."""
         self.path = str(path)
-        rows = read_rows(path)
+        self.data = Path(path).read_bytes() if data is None else data
+        self.sha = hashlib.sha256(self.data).hexdigest()
+        rows = read_rows(self.data)
         for n, r in enumerate(rows[:40]):
             low = [c.lower() for c in r]
             if "orgdefinedid" in low or "username" in low:

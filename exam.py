@@ -7,6 +7,7 @@ import numpy as np
 import pypdfium2 as pdfium
 import reader as R
 from classlist import ALBERT, GRADEBOOK, ClassList, ListError, combine, digits
+from examfile import ExamFile, FileProblem, is_exam_file
 
 if sys.platform == "win32":
     STATE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Scantron Scorer Data"
@@ -32,17 +33,35 @@ def find_pdfs(paths):
 
 
 class Source:
-    """One PDF. It is known by its contents, so renaming or moving it loses nothing."""
-    def __init__(self, path):
-        self.path = str(path)
+    """One PDF. It is known by its contents, so renaming or moving it loses nothing.
+
+    data is the PDF itself when it comes from an exam file; otherwise it is read from path as needed."""
+    def __init__(self, path, data=None):
+        self.path, self.data = str(path), data
+        self.base = self.name = Path(path).name          # name is made unique by Exam._name_sources
         try:
-            self.sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-            doc = pdfium.PdfDocument(self.path)
+            self.sha = hashlib.sha256(Path(path).read_bytes() if data is None else data).hexdigest()
+            doc = pdfium.PdfDocument(self.contents)
             self.pages = len(doc)
             doc.close()
         except (OSError, pdfium.PdfiumError) as e:
-            raise ExamError(f"Could not open {Path(path).name}: {e}")
-        self.name = Path(path).name          # made unique by Exam._name_sources
+            raise ExamError(f"Could not open {self.base}: {e}")
+
+    @property
+    def contents(self):
+        """What to give pdfium."""
+        return self.path if self.data is None else self.data
+
+    def load(self):
+        """Keep the PDF itself, so that its file is no longer needed."""
+        if self.data is None:
+            try:
+                data = Path(self.path).read_bytes()
+            except OSError:
+                data = b""
+            if hashlib.sha256(data).hexdigest() != self.sha:
+                raise ExamError(f"{self.base} has been moved or changed since you opened this exam. Put it back, or open the exam's PDFs again, and then save.")
+            self.data = data
 
 
 def open_sources(paths, known=()):
@@ -57,7 +76,7 @@ def open_sources(paths, known=()):
 def read_sheets(sources, progress):
     out, total = [], sum(s.pages for s in sources)
     for src in sources:
-        for n, img in R.pages(src.path):
+        for n, img in R.pages(src.contents):
             out.append(Sheet(src, n, R.read_page(src.name, n, img)))
             if progress(len(out), total) is False:
                 raise ExamError("Cancelled.")
@@ -69,9 +88,9 @@ def set_id(shas):
 
 
 @lru_cache(maxsize=24)
-def page_image(path, page):
+def page_image(source, page):
     """Aligned page as a grayscale array (raw page if it cannot be aligned)."""
-    doc = pdfium.PdfDocument(path)
+    doc = pdfium.PdfDocument(source.contents)
     try:
         img = doc[page - 1].render(scale=R.DPI / 72, grayscale=True).to_numpy().squeeze().copy()
     finally:
@@ -83,7 +102,7 @@ def page_image(path, page):
 class Sheet:
     """One scanned page as the reader saw it (never modified by corrections)."""
     def __init__(self, source, page, raw):
-        self.source, self.path, self.page = source, source.path, page
+        self.source, self.page = source, page
         self.key = f"{source.sha[:16]}#{page}"
         self.error, self.form = raw.error, raw.form
         n = raw.form.nq if not raw.error else max(f.nq for f in R.FORMS.values())
@@ -158,13 +177,27 @@ class Issue:
 
 
 class Exam:
+    """Corrections are saved on this computer, or in an exam file once there is one.
+
+    file is the exam file, if any. local says whether this computer keeps a record: always for an exam graded from
+    PDFs here, so that dropping in the PDFs finds the exam file, but not for an exam file made elsewhere."""
     def __init__(self, paths, progress=lambda done, total: True, use_saved=True):
-        self.use_saved, self.message, self.missing = use_saved, "", []
+        paths = [paths] if isinstance(paths, (str, Path)) else list(paths)
+        self.local, self.file, self.message, self.missing = use_saved, None, "", []
+        self._file_lists = self._record = None
         self.state = {"fix": {}, "ok": [], "keys": [], "nq": None, "name": "Exam", "prefix": "N",
                       "lists": [], "by": "user", "files": [], "was": []}
-        self.sources = open_sources(paths)
-        if use_saved:
-            self._restore()
+        if any(map(is_exam_file, paths)):
+            if len(paths) > 1:
+                raise ExamError("Open an exam file by itself. You can add PDFs to it afterwards.")
+            try:
+                self._open_file(ExamFile(paths[0]), use_saved)
+            except FileProblem as x:
+                raise ExamError(str(x))
+        else:
+            self.sources = open_sources(paths)
+            if use_saved:
+                self._restore()
         self._name_sources()
         self.sheets = read_sheets(self.sources, progress)
         self.by_key = {s.key: s for s in self.sheets}
@@ -175,45 +208,107 @@ class Exam:
         if old := self.state.pop("roster", None):       # saved by version 1.0
             self.state["lists"] = [old]
         self.lists = []
-        for p in self.state["lists"]:
+        for p, data in self._file_lists or [(p, None) for p in self.state["lists"]]:
             try:
-                self.lists.append(ClassList(p))
+                self.lists.append(ClassList(p, data))
             except (ListError, OSError):
                 self.roster_problem = f"The saved class list {Path(p).name} could not be reopened. Please add it again."
         self._link()
         self.refresh()
+        if self.file and self.local:             # bring this computer's record up to date
+            self._save_local()
 
     # ---- PDFs --------------------------------------------------------------
     def _name_sources(self):
         """Tell apart different PDFs that have the same file name."""
         seen = collections.Counter()
         for s in self.sources:
-            p = Path(s.path)
+            p = Path(s.base)
             seen[p.name] += 1
             s.name = p.name if seen[p.name] == 1 else f"{p.stem} ({seen[p.name]}){p.suffix}"
         self.state["files"] = [dict(sha=s.sha, name=s.name, path=s.path) for s in self.sources] + self.missing
 
     @property
+    def files_id(self):
+        return set_id(f["sha"] for f in self.state["files"])
+
+    @property
     def state_file(self):
-        return STATE_DIR / f"{set_id(f['sha'] for f in self.state['files'])}.json" if self.use_saved else None
+        return STATE_DIR / f"{self.files_id}.json" if self.local else None
+
+    @staticmethod
+    def _load(p):
+        try:
+            d = json.loads(p.read_text())
+            return d if isinstance(d, dict) else None
+        except (ValueError, OSError):
+            return None
+
+    def _records(self):
+        """(path, state) of every exam this computer has a record of, newest first."""
+        files = sorted(STATE_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if STATE_DIR.is_dir() else []
+        return [(p, d) for p in files if (d := self._load(p)) and d.get("files")]
+
+    def _open_file(self, f, use_saved=True):
+        """Take everything from an exam file. Changes nothing if the file is damaged."""
+        state, data = f.read()
+        files, lists = state.pop("files"), state.pop("lists")
+        sources = [Source(x["name"], data[x["sha"]]) for x in files if x["sha"] in data]
+        if any(s.sha not in data for s in sources):
+            raise FileProblem(f"{f.path.name} is damaged: a PDF in it has changed.")
+        record, d = None, {}
+        if use_saved:
+            self.file = f
+            for p, x in self._records():
+                link = x.get("exam_file") or {}
+                # when the file was copied, the record stays with the original
+                if link.get("id") == f.id and (not Path(link["path"]).is_file() or os.path.samefile(link["path"], f.path)):
+                    record, d = p, x
+                    break
+        self._record, self.local = record, bool(record)
+        self.state.update(state)
+        paths = {x["sha"]: x.get("path", "") for x in d.get("files", [])}
+        self.sources = sources
+        for s in sources:
+            s.path = paths.get(s.sha, "")
+        self.missing = [dict(x, path=paths.get(x["sha"], "")) for x in files if x["sha"] not in data]
+        if self.missing:
+            self.message = f"{', '.join(x['name'] for x in self.missing)} was part of this exam but isn't in the file. Add it to include it."
+        known = {Path(p).name: p for p in d.get("lists", [])}
+        self._file_lists = [(known.get(x["name"], x["name"]), data[x["sha"]]) for x in lists if x["sha"] in data]
+        self.state["lists"] = [p for p, _ in self._file_lists]
+
+    def _follow(self, d):
+        """Open the exam file that a record points to, if it is there and has all these PDFs."""
+        link = d.pop("exam_file", None)
+        if not link:
+            return False
+        name, given = Path(link["path"]).name, {s.sha for s in self.sources}
+        try:
+            f = ExamFile(link["path"])
+            if f.id == link["id"] and given <= {x["sha"] for x in f.read()[0]["files"]}:
+                self._open_file(f)
+                self.message = f"This exam is saved in {name}, so that file was opened. {self.message}".strip()
+                return True
+        except (FileProblem, ExamError):
+            pass
+        self.message = (f"This exam was saved in {name}, which could not be opened. These are the corrections this computer has. "
+                        "New changes will be kept here, not in that file.")
+        return False
 
     def _restore(self):
         """Find earlier work on these PDFs."""
-        def load(p):
-            try:
-                d = json.loads(p.read_text())
-                return d if isinstance(d, dict) else None
-            except (ValueError, OSError):
-                return None
         mine = {s.sha for s in self.sources}
         me = set_id(mine)
-        if d := load(STATE_DIR / f"{me}.json"):
-            self.state.update(d)
+        if d := self._load(STATE_DIR / f"{me}.json"):
+            if not self._follow(d):
+                self.state.update(d)
             return
-        files = sorted(STATE_DIR.glob("*.json"), key=lambda p: p.stat().st_mtime, reverse=True) if STATE_DIR.is_dir() else []
-        saved = [d for p in files if (d := load(p)) and d.get("files")]
+        saved = [d for _, d in self._records()]
         # PDFs were added to this exam later: open the whole exam
         if d := next((d for d in saved if me in d.get("was", [])), None):
+            if self._follow(d):
+                return
             self.state.update(d)
             extra = []
             for f in d["files"]:
@@ -230,22 +325,31 @@ class Exam:
             notes = [f"Also opened {', '.join(extra)}, which you added to this exam earlier."] if extra else []
             if self.missing:
                 notes.append(f"{', '.join(f['name'] for f in self.missing)} was part of this exam but could not be found. Add it again to include it.")
-            self.message = " ".join(notes)
+            self.message = " ".join([self.message] * bool(self.message) + notes)
             return
         # saved by version 1.1 or earlier, which named the file after all the PDFs in order
         for order in (self.sources, sorted(self.sources, key=lambda s: s.name)):
             h = hashlib.sha256()
             for s in order:
                 h.update(Path(s.path).read_bytes())
-            if d := load(STATE_DIR / f"{h.hexdigest()[:24]}.json"):
+            if d := self._load(STATE_DIR / f"{h.hexdigest()[:24]}.json"):
                 self.state.update(self._upgrade(d))
                 return
         # an earlier exam plus new PDFs
         inside = [d for d in saved if {f["sha"] for f in d["files"]} < mine]
         if inside:
             d = max(inside, key=lambda d: len(d["files"]))         # the newest, among the largest
-            self.state.update(d, was=[])
             self.message = f"Your earlier work on {', '.join(f['name'] for f in d['files'])} was kept."
+            if link := d.pop("exam_file", None):
+                name = Path(link["path"]).name
+                self.message += f" This is a separate exam from {name}. To add PDFs to that file instead, open it and click Add PDFs."
+                try:                                            # it may be newer than this computer's record
+                    f = ExamFile(link["path"])
+                    if f.id == link["id"]:
+                        d.update({k: v for k, v in f.read()[0].items() if k not in ("files", "lists")})
+                except FileProblem:
+                    pass
+            self.state.update(d, was=[])
 
     def _upgrade(self, d):
         """Version 1.1 named pages by file name and had a single key."""
@@ -270,38 +374,66 @@ class Exam:
 
     def attach(self, new, sheets):
         """Add PDFs from read_more. Returns any answer keys among them that aren't copies of a key in use."""
-        old, shas = self.state_file, {s.sha for s in new}
+        shas = {s.sha for s in new}
         self.missing = [f for f in self.missing if f["sha"] not in shas]
-        self._set_sources(self.sources + new, self.sheets + sheets, old)
+        self._set_sources(self.sources + new, self.sheets + sheets)
         return [s for s in sheets if s.count and not s.has_id and not self.is_copy(s) and not any(k.sheet is s for k in self.keys)]
 
     def remove_pdf(self, source):
         if any(k.sheet.source is source for k in self.keys):
             raise ExamError(f"{source.name} has an answer key that is in use. Choose another key first.")
-        self._set_sources([s for s in self.sources if s is not source], [s for s in self.sheets if s.source is not source], self.state_file)
+        self._set_sources([s for s in self.sources if s is not source], [s for s in self.sheets if s.source is not source])
 
-    def _set_sources(self, sources, sheets, old):
-        before = len(self.sources)
+    def _set_sources(self, sources, sheets):
+        before, old, old_file = len(self.sources), self.files_id, self.state_file
+        if self.file:
+            for s in sources:
+                s.load()
         self.sources, self.sheets = sources, sheets
         self.by_key = {s.key: s for s in sheets}
         self._name_sources()
-        if old != self.state_file:
-            me = self.state_file.stem
-            grown = [old.stem] if len(sources) > before else []
-            self.state["was"] = [i for i in dict.fromkeys(self.state["was"] + grown) if i != me]
+        if old != self.files_id:
+            grown = [old] if len(sources) > before else []
+            self.state["was"] = [i for i in dict.fromkeys(self.state["was"] + grown) if i != self.files_id]
         self.refresh()
         self.save()
-        if old and old != self.state_file:
-            old.unlink(missing_ok=True)      # this exam now lives in the new file
+        if old_file and old_file != self.state_file:
+            old_file.unlink(missing_ok=True)      # this exam now lives in the new file
 
     # ---- state -------------------------------------------------------------
     def save(self):
-        if self.state_file:
+        if self.file:
+            self.file.write(self._for_file(), self.sources, self.lists)
+        if self.local:
+            self._save_local()
+
+    def save_as(self, path):
+        """Put the exam in one file, which then gets every later change."""
+        for s in self.sources:
+            s.load()
+        self.file = ExamFile.create(path, self._for_file(), self.sources, self.lists)
+        if self.local:
+            self._save_local()
+
+    def _for_file(self):
+        """The state without this computer's folders in it."""
+        return dict(self.state, files=[dict(sha=f["sha"], name=f["name"]) for f in self.state["files"]],
+                    lists=[dict(sha=l.sha, name=Path(l.path).name) for l in self.lists])
+
+    def _save_local(self):
+        link = {"exam_file": dict(path=str(self.file.path), id=self.file.id)} if self.file else {}
+        try:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             os.chmod(STATE_DIR, 0o700)
             tmp = self.state_file.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.state, indent=1))
+            tmp.write_text(json.dumps({**self.state, **link}, indent=1))
             tmp.replace(self.state_file)
+            if self._record and self._record != self.state_file:      # PDFs were added on another computer
+                self._record.unlink(missing_ok=True)
+            self._record = None
+        except OSError:
+            if not self.file:                     # otherwise the exam file has everything
+                raise
 
     def edit(self, change):
         """Apply change(state), keeping an undo copy, then rescore and save."""
