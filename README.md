@@ -12,8 +12,8 @@ anything the app wasn't sure about, and export the grades to Brightspace or Exce
 - A Mac with macOS 14 or later, or a PC with 64-bit Windows 10 or 11
 - Exams taken on one of these Scantron forms. The app tells them apart by itself; other forms won't work.
   - **95946** (Test Sheet 50/W, 50 questions)
-  - **106173** (SelfScore Test Sheet 100, 100 questions). **Experimental:** it has only been tested
-    on a sample form, not real scans, so check a few sheets by hand before you rely on it.
+  - **106173** (SelfScore Test Sheet 100, 100 questions). Support for this form is newer and has been
+    tried on about 20 real forms, so check a few sheets by hand the first time you use it.
 - The forms scanned to **PDF**, one form per page. The app was developed with black-and-white scans at 200 dpi.
 
 ## Install
@@ -87,6 +87,7 @@ and you can keep working: add PDFs, change the key, correct answers and export g
 **Review** lists anyone who marked no version, marked two, or whose answers fit a different
 version much better than the one they marked. It shows how many they would get right with each
 key, and Return picks the best fit. Students with no clear version aren't scored until you choose one.
+The first time you use versions, check on a few sheets that the app read the KEY ID box correctly.
 
 Every version needs the same number of questions. Question statistics are kept separate for each
 version, because question 5 may not be the same question on both. If the keys don't have their
